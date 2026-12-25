@@ -10,11 +10,11 @@ export ANDROID_USER_HOME="$HOME/.android"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
-img="system-images;android-35;google_apis;x86_64"
+img="system-images;android-36;google_apis;x86_64"
 sdkmanager --install 'emulator' 'platform-tools' "$img" > /tmp/android-install.log 2>&1 || { tail -c 1200 /tmp/android-install.log; exit 1; }
 echo no | avdmanager create avd --force --name camera --package "$img" --device pixel_6 --path "$ANDROID_AVD_HOME/camera.avd"
 test -e "$ANDROID_AVD_HOME/camera.avd/config.ini"
-printf 'avd.ini.encoding=UTF-8\npath=%s/camera.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/camera.ini"
+printf 'avd.ini.encoding=UTF-8\npath=%s/camera.avd\ntarget=android-36\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/camera.ini"
 emulator -list-avds
 adb start-server
 emulator @camera -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back emulated -camera-front emulated -cores 2 -memory 3072 > /tmp/emulator.log 2>&1 &
@@ -38,7 +38,10 @@ for i in {1..100}; do
   sleep 2
 done
 adb shell getprop sys.boot_completed | grep -q 1
-adb shell input keyevent 82
+adb shell input keyevent 224
+adb shell wm dismiss-keyguard
+adb shell settings put system screen_off_timeout 600000
+sleep 6
 adb shell getprop ro.product.cpu.abilist
 adb shell wm size 1080x2340
 adb shell wm density 440
@@ -47,9 +50,10 @@ adb logcat -c
 start() { adb shell am start -W -n "$package/com.hdrcam.app.MainActivity"; }
 start
 sleep 4
-adb shell uiautomator dump /sdcard/window.xml
-adb exec-out cat /sdcard/window.xml >/tmp/dialog.xml
-read -r x y < <(python3 - <<'PY'
+for n in {1..10}; do
+  adb shell uiautomator dump /sdcard/window.xml || true
+  adb exec-out cat /sdcard/window.xml >/tmp/dialog.xml || true
+  if python3 - >/tmp/target <<'PY'
 from xml.etree import ElementTree as ET
 import re
 for node in ET.parse('/tmp/dialog.xml').iter('node'):
@@ -58,15 +62,26 @@ for node in ET.parse('/tmp/dialog.xml').iter('node'):
   print((l+r)//2,(t+b)//2)
   break
 else:
- raise SystemExit("No runtime camera permission prompt")
+ raise SystemExit("Waiting for foreground camera permission option")
 PY
-)
+  then break; fi
+  adb shell dumpsys window | grep -m 2 -E 'mCurrentFocus|mFocusedApp' || true
+  sleep 3
+done
+read -r x y </tmp/target
 echo "Granting CAMERA permission using the system dialog"
 adb shell input tap "$x" "$y"
 check_camera() {
-  sleep 12
+  # A working fallback alone should not hide a regression on this supported image.
+  for i in {1..30}; do
+    sleep 2
+    adb shell pidof "$package" >/dev/null
+    adb logcat -d -s PreviewTracker > /tmp/tracker
+    if grep -q 'Face landmark inference ready' /tmp/tracker; then break; fi
+  done
+  grep 'Face landmark inference ready' /tmp/tracker
+  sleep 5
   adb shell pidof "$package"
-  adb logcat -s PreviewTracker -d
   adb shell dumpsys activity activities > /tmp/activities
   grep -E "(topResumedActivity|mResumedActivity).* $package/" /tmp/activities
   adb shell dumpsys media.camera >/tmp/camera
@@ -76,5 +91,6 @@ check_camera() {
 }
 check_camera
 adb shell am force-stop "$package"
+adb logcat -c
 start
 check_camera
