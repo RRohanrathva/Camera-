@@ -1,6 +1,12 @@
-# HdrCam 3.4
+# HdrCam 3.4.1
 
 Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
+
+## કૅમેરા ચાલુ કરવાની સમસ્યા
+
+3.4.1માં permission આપ્યા પછી MediaPipe શરૂ થતી વખતે આવતી ભૂલ માટે Release buildની ગોઠવણી સુધારી છે. Face detection શરૂ ન થઈ શકે તો પણ preview અને સામાન્ય autofocus ચાલુ રહેશે.
+
+3.4ની GitHub Release ઇન્સ્ટોલ કરેલી હોય તો પહેલાં જરૂરી ડેટા સાચવી લેજો. નવી signing keyને લીધે જૂની 3.4 એપ અનઇન્સ્ટોલ કરીને 3.4.1 ઇન્સ્ટોલ કરવી પડશે. અનઇન્સ્ટોલ કરવાથી ઍપનાં settings અને ખાનગી ડેટા કાઢી નાખવામાં આવે છે. જૂની GitHub debug એપ અલગ છે.
 
 ## ફોટાનું રિઝોલ્યુશન
 
@@ -29,7 +35,7 @@ Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
 - રોજિંદા ફોટા માટે HDR → Auto અને Style → Natural પસંદ કરો. એપ પહેલા લીધેલા ફોટામાં પ્રકાશ અને પડછાયા માપીને Off, Normal, High અથવા Extreme પસંદ કરે છે. તમે જાતે પણ ત્રણમાંથી કોઈ એક સ્તર પસંદ કરી શકો છો.
 - કાળા કપડાં, વાળ કે દીવાલમાં દાણાદાર noise દેખાય તો AI → Balanced અજમાવો. અંધારામાં વ્યક્તિ સ્થિર હોય તો પાંચ ફ્રેમ સુધી લઈ શકે છે. હલનચલન હોય ત્યારે ઓછી ફ્રેમ લે છે.
 - Beautyમાં Natural, Light અને Studio પ્રીસેટ છે. Texture વધારવાથી સ્કિનની ઝીણી વિગતો વધુ જળવાય છે. De-shine ચહેરા પરની ચમક ઘટાડે છે. ચહેરાના આકારના ફેરફારો માટે અલગ સ્લાઇડર છે.
-- [GitHub Releases](https://github.com/RRohanrathva/Camera-/releases/tag/v3.4) ખોલીને Assetsમાંથી **HdrCam-3.4.apk** પસંદ કરો. આ APK Android 12 કે તેથી નવા arm64 ફોન માટે છે. જૂનું GitHub debug વર્ઝન સાથે રાખી શકાય છે. Signing key બદલાય તો સીધું update થઈ શકશે નહીં.
+- [GitHub Releases](https://github.com/RRohanrathva/Camera-/releases/tag/v3.4.1) ખોલીને Assetsમાંથી **HdrCam-3.4.1.apk** પસંદ કરો. આ APK Android 12 કે તેથી નવા arm64 ફોન માટે છે. જૂનું GitHub debug વર્ઝન સાથે રાખી શકાય છે. Signing key બદલાય તો સીધું update થઈ શકશે નહીં.
 
 ## બારી સામે ફોટો
 
@@ -39,7 +45,7 @@ Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
 
 ## ફોન પર શરૂઆત
 
-HdrCam 3.4 ખોલીને Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
+HdrCam 3.4.1 ખોલીને Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
 
 - બારી પાસે વ્યક્તિના ફોટા માટે **HDR → Extreme → Natural** અજમાવો. Settingsમાં Subject Lock અને Protect foreground with depth ચાલુ રાખો. ચહેરો અને કપડાં મૂળ ફોટાની સૌથી નજીક રાખવા AI અને Beauty બંધ રાખો અને Filtersમાં Original પસંદ કરો.
 - ઓરડામાં noise માટે **AI → Balanced** અજમાવો. સ્થિર દૃશ્ય માટે Ultra વધુ ફ્રેમ લઈ શકે છે. AI અને HDR સ્વતંત્ર છે. AI, Beauty અને Filters ચાલુ કરશો તો તેમની અસર subject પર પણ થઈ શકે છે.
@@ -60,7 +66,7 @@ chmod +x gradlew
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. Release builds are unsigned until the signing step. A push to main with a commit message starting with `[release v3.4] ` builds, signs, verifies and publishes the APK and checksum for this version. Other pushes only build the debug artifact. Keep the signing key out of Git. To reuse a PKCS12 key with matching key and store passwords, configure the Actions secrets `HDRCAM_KEYSTORE_BASE64`, `HDRCAM_KEYSTORE_PASSWORD` and `HDRCAM_KEY_ALIAS`. Without them the 3.4 workflow uses a temporary key discarded after signing. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
+On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. Release builds are unsigned until the signing step. A push to main with a commit message starting with `[release v3.4.1] ` builds, signs, verifies and publishes the APK and checksum for this version. Other pushes only build the debug artifact. Keep the signing key out of Git. To reuse a PKCS12 key with matching key and store passwords, configure the Actions secrets `HDRCAM_KEYSTORE_BASE64`, `HDRCAM_KEYSTORE_PASSWORD` and `HDRCAM_KEY_ALIAS`. Without them the 3.4.1 workflow uses a temporary key discarded after signing. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
 
 ## Capture and delivery
 

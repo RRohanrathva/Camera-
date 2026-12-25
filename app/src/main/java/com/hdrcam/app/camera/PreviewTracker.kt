@@ -18,8 +18,11 @@ data class Analysis(val histogram:IntArray,val clipped:Float,val shadows:Float,v
 
 /** Used on one background thread at a time. No preview images are stored on disk. */
 class PreviewTracker(private val context:Context):AutoCloseable {
-    private var model:FacePoints?=null
-    private var unavailable=false
+    private val faceSession = PreviewFaceSession(
+        create = { FacePoints(context) },
+        onFailure = { android.util.Log.w("PreviewTracker","Face landmarks unavailable. Keeping camera AF.",it) },
+        onReady = { android.util.Log.i("PreviewTracker","Face landmark inference ready") }
+    )
     private var segmenter:SceneModels.Session?=null
     private var previewUnavailable=false
     private var last:FaceBox?=null
@@ -91,13 +94,8 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         previous=gray
         if (abs(zoom-oldZoom)>.14) { track=null; last=null }
         oldZoom=zoom
-        val faces:List<Mesh> = if ((s.faceAf || beautyPreview) && !unavailable) try {
-            (model ?: FacePoints(context).also { model=it }).detect(bitmap)
-        } catch (e:Exception) {
-            unavailable=true
-            android.util.Log.w("PreviewTracker","Face recognition unavailable",e)
-            emptyList()
-        } else emptyList()
+        val faces:List<Mesh> = if (s.faceAf || beautyPreview)
+            faceSession.detect { it.detect(bitmap) } else emptyList()
         val boxes=faces.map { p ->
             val l=p.minOf { it.first }; val t=p.minOf { it.second }
             val r=p.maxOf { it.first }; val b=p.maxOf { it.second }
@@ -187,9 +185,8 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         } finally { alpha.release(); rgba.release() }
     }
     override fun close() {
-        model?.close()
+        faceSession.close()
         segmenter?.close()
-        model=null
         segmenter=null
         previous=null
     }
