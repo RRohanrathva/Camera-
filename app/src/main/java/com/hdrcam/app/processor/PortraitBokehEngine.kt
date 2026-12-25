@@ -1,92 +1,221 @@
 package com.hdrcam.app.processor
 
 import com.hdrcam.app.data.BlurStyle
+import com.hdrcam.app.data.PortraitOptics
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
 import kotlin.math.*
 
 object PortraitBokehEngine {
-    fun apply(img: Mat, subject: Mat, style: BlurStyle, aperture: Float) {
-        val strength = ((8f - aperture) / (8f - 1.4f)).coerceIn(0f, 1f)
-        if (strength <= 0.01f) return
-        val small = ImageOps.scaledTo(img, 1000)
-        val radius = (2 + strength * 20).roundToInt()
+    enum class Result { DISABLED, NO_SUBJECT, MASK, DEPTH }
 
-        val color = Mat().also { small.convertTo(it, CvType.CV_32FC3, 1.0 / 255) }
-        // Boost highlights so they become visible bokeh balls.
-        val luma = Mat().also { ImageOps.gray(small).convertTo(it, CvType.CV_32F, 1.0 / 255) }
-        val boost = Mat()
-        Core.pow(luma, 12.0, boost)
-        Core.multiply(boost, Scalar(3.0), boost)
-        Core.add(boost, Scalar(1.0), boost)
-        Core.multiply(color, merge3(boost), color)
+    /** All large intermediates stay on the working grid, apart from the final
+     * RGB layer and its 8-bit alpha. Only the last operation touches the input. */
+    fun apply(img:Mat, subject:Mat?, depth:Mat?, style:BlurStyle, aperture:Float,
+              preview:Boolean=false):Result {
+        val strength=PortraitOptics.strength(aperture)
+        if(strength<=.001f) return Result.DISABLED
+        if(subject==null) return Result.NO_SUBJECT
+        val small=ImageOps.scaledTo(img,if(preview) 384 else 1280)
+        val owned=mutableListOf(small)
+        fun own(m:Mat)=m.also { owned.add(it) }
+        try {
+            val size=small.size()
+            val mask=own(ImageOps.resize(subject,size))
+            val gray=own(ImageOps.gray(small))
+            val matte=own(ImageOps.guidedFilter(gray,mask,if(preview) 3 else 5,.0012))
+            // The guided filter can erase thin hair or a glasses frame.
+            // Refine the outer edge without ever reducing original confidence.
+            Core.max(matte,mask,matte)
+            val pixels=small.total().toInt()
+            val opacity=FloatArray(pixels)
+            matte.get(0,0,opacity)
+            val count=opacity.count { it>.65f }
+            if(count<max(12,pixels/750) || count>pixels*.985) return Result.NO_SUBJECT
 
-        // Premultiply by background weight so the subject does not bleed into the blur.
-        val weight = Mat()
-        Core.subtract(Mat.ones(small.size(), CvType.CV_32FC1),
-            ImageOps.resize(subject, small.size()), weight)
-        Core.max(weight, Scalar(0.001), weight)
-        Core.multiply(color, merge3(weight), color)
-
-        val blurred = if (style == BlurStyle.CAT_EYE) catEye(color, weight, radius)
-        else normalized(color, weight, kernel(style, radius, 0.0, 0.0))
-
-        val full = Mat()
-        ImageOps.resize(blurred, img.size()).convertTo(full, CvType.CV_8UC3, 255.0)
-        val alpha = Mat()
-        Core.subtract(Mat.ones(subject.size(), CvType.CV_32FC1), subject, alpha)
-        ImageOps.blend(img, full, alpha)
-    }
-
-    private fun merge3(m: Mat) = Mat().also { Core.merge(listOf(m, m, m), it) }
-
-    private fun normalized(color: Mat, weight: Mat, k: Mat): Mat {
-        val c = Mat().also { Imgproc.filter2D(color, it, -1, k) }
-        val w = Mat().also { Imgproc.filter2D(weight, it, -1, k) }
-        Core.max(w, Scalar(0.001), w)
-        Core.divide(c, merge3(w), c)
-        return c
-    }
-
-    /** Disk, hexagon, or (for cat eye) the overlap of two shifted disks. */
-    private fun kernel(style: BlurStyle, r: Int, dx: Double, dy: Double): Mat {
-        val size = 2 * r + 1
-        val values = FloatArray(size * size)
-        for (y in -r..r) for (x in -r..r) {
-            val inside = when (style) {
-                BlurStyle.HEXAGON -> abs(y) <= r * 0.866 && abs(x) * 0.866 + abs(y) * 0.5 <= r * 0.866
-                BlurStyle.CIRCULAR -> hypot(x.toDouble(), y.toDouble()) <= r + 0.3
-                BlurStyle.CAT_EYE -> hypot(x.toDouble(), y.toDouble()) <= r + 0.3 &&
-                        hypot(x - dx * r, y - dy * r) <= r + 0.3
+            val falloff=if(!preview && depth!=null) separation(depth,mask,gray) else null
+            val radius=max(1,(max(size.width,size.height)*.025*strength).roundToInt())
+            val amount=FloatArray(pixels)
+            val weights=FloatArray(pixels)
+            val brightness=ByteArray(pixels)
+            gray.get(0,0,brightness)
+            val surround=own(Mat())
+            Imgproc.GaussianBlur(gray,surround,Size(0.0,0.0),max(1.5,radius*.55))
+            val average=ByteArray(pixels)
+            surround.get(0,0,average)
+            for(i in 0 until pixels) {
+                val person=opacity[i].takeIf { it.isFinite() }?.coerceIn(0f,1f) ?: 1f
+                // Exclude uncertain hair and silhouettes from the blur source
+                // before convolution. Feather only the destination boundary.
+                val bg=1f-smooth(.035f,.34f,person)
+                val sep=falloff?.get(i) ?: 1f
+                val light=brightness[i].toInt() and 255
+                val diff=light-(average[i].toInt() and 255)
+                val sparkle=smooth(194f,249f,light.toFloat())*smooth(8f,90f,diff.toFloat())
+                weights[i]=bg*(1f+sparkle*9f)*(.04f+.96f*smooth(.015f,.32f,sep))
+                amount[i]=(1f-smooth(.06f,.66f,person))*smooth(.005f,.34f,sep)*
+                    (strength*4.5f).coerceAtMost(1f)
             }
-            if (inside) values[(y + r) * size + x + r] = 1f
-        }
-        val sum = values.sum().coerceAtLeast(1f)
-        for (i in values.indices) values[i] /= sum
-        return Mat(size, size, CvType.CV_32FC1).apply { put(0, 0, values) }
+            val w=own(Mat(size,CvType.CV_32F).apply { put(0,0,weights) })
+            val linear=own(Mat())
+            small.convertTo(linear,CvType.CV_32FC3,1.0/255)
+            Core.multiply(linear,linear,linear)
+            multiplyChannels(linear,w)
+            val composite=own(Mat.zeros(size,CvType.CV_32FC3))
+            val coverage=FloatArray(pixels)
+            val levels=if(falloff==null || radius<4) 1 else 3
+            val blend=FloatArray(pixels)
+            for(level in 0 until levels) {
+                val r=if(levels==1) radius else max(1,(radius*(.18+level*.41)).roundToInt())
+                val zones=if(style==BlurStyle.CAT_EYE && !preview && level==levels-1) 5 else 1
+                for(zone in 0 until zones) {
+                    val k=kernel(style,r,zone)
+                    val values=Mat()
+                    val norm=Mat()
+                    val share=Mat(size,CvType.CV_32F)
+                    try {
+                        Imgproc.filter2D(linear,values,-1,k)
+                        Imgproc.filter2D(w,norm,-1,k)
+                        norm.get(0,0,blend)
+                        for(i in blend.indices) {
+                            val support=blend[i]
+                            if(support<.003f || amount[i]<=0f) { blend[i]=0f; continue }
+                            val position=if(levels==1) 0f else falloff!![i]*2f
+                            var mix=(1f-abs(position-level)).coerceAtLeast(0f)
+                            if(zones>1) mix*=catWeight(i,small.cols(),small.rows(),zone)
+                            coverage[i]+=mix
+                            blend[i]=mix/support
+                        }
+                        share.put(0,0,blend)
+                        multiplyChannels(values,share)
+                        Core.add(composite,values,composite)
+                    } finally { k.release(); values.release(); norm.release(); share.release() }
+                }
+            }
+            // At depth discontinuities a small kernel can have no clean
+            // neighbours. Renormalise the remaining bands or retain the source.
+            val alpha=ByteArray(pixels)
+            for(i in 0 until pixels) {
+                alpha[i]=(amount[i]*smooth(.01f,.6f,coverage[i])*255).roundToInt().toByte()
+                blend[i]=1f/coverage[i].coerceAtLeast(.001f)
+            }
+            w.put(0,0,blend)
+            multiplyChannels(composite,w)
+            Core.max(composite,Scalar.all(0.0),composite)
+            Core.sqrt(composite,composite)
+            val rgb=own(Mat())
+            composite.convertTo(rgb,CvType.CV_8UC3,255.0)
+            val alphaSmall=own(Mat(size,CvType.CV_8U).apply { put(0,0,alpha) })
+            val layer=own(ImageOps.resize(rgb,img.size()))
+            val full=own(ImageOps.resize(alphaSmall,img.size()))
+            // Veto a confident subject again at the output resolution. The
+            // upsampled alpha can otherwise leak back across a one-pixel edge.
+            val veto=own(Mat())
+            subject.convertTo(veto,CvType.CV_8U,255.0)
+            val protect=own(ImageOps.resize(veto,img.size()))
+            Imgproc.threshold(protect,protect,150.0,255.0,Imgproc.THRESH_BINARY)
+            full.setTo(Scalar(0.0),protect)
+            blend8(img,layer,full)
+            return if(falloff==null) Result.MASK else Result.DEPTH
+        } finally { owned.forEach { it.release() } }
     }
 
-    /** 3x3 zones with different kernel shapes, mixed with smooth bilinear weights. */
-    private fun catEye(color: Mat, weight: Mat, r: Int): Mat {
-        val w = color.cols()
-        val h = color.rows()
-        val out = Mat.zeros(color.size(), color.type())
-        fun hat(t: Float, i: Int) = (1f - abs(t * 2f - i)).coerceAtLeast(0f)
-        for (gy in 0..2) for (gx in 0..2) {
-            val part = normalized(color, weight,
-                kernel(BlurStyle.CAT_EYE, r, (1 - gx) * 0.7, (1 - gy) * 0.7))
-            val row = FloatArray(w) { hat(it / (w - 1f), gx) }
-            val map = Mat(h, w, CvType.CV_32FC1)
-            val line = FloatArray(w)
-            for (y in 0 until h) {
-                val wy = hat(y / (h - 1f), gy)
-                for (x in 0 until w) line[x] = row[x] * wy
-                map.put(y, 0, line)
-            }
-            Core.multiply(part, merge3(map), part)
-            Core.add(out, part, out)
-            part.release(); map.release()
+    private fun smooth(low:Float,high:Float,x:Float):Float {
+        val v=((x-low)/(high-low)).coerceIn(0f,1f)
+        return v*v*(3f-2f*v)
+    }
+
+    private fun separation(depth:Mat,mask:Mat,gray:Mat):FloatArray? {
+        val grid=ImageOps.resize(mask,depth.size())
+        val n=depth.total().toInt()
+        val z=FloatArray(n)
+        val people=FloatArray(n)
+        grid.get(0,0,people)
+        grid.release()
+        depth.get(0,0,z)
+        if(z.any { !it.isFinite() }) return null
+        val subject=FloatArray(n)
+        val scene=FloatArray(n)
+        var a=0
+        var b=0
+        for(i in z.indices) {
+            if(people[i]>.72f) subject[a++]=z[i]
+            if(people[i]<.08f) scene[b++]=z[i]
         }
-        return out
+        if(a<16 || b<32) return null
+        subject.sort(0,a)
+        scene.sort(0,b)
+        val focus=subject[a/3]
+        val far=scene[b/20]
+        val spread=scene[b*19/20]-far
+        if(focus-far<=max(.0001f,spread*.14f)) return null
+        for(i in z.indices) z[i]=PortraitOptics.defocus(z[i],focus,far)
+        val plane=Mat(depth.size(),CvType.CV_32F).apply { put(0,0,z) }
+        val coarse=ImageOps.resize(plane,gray.size())
+        plane.release()
+        val refined=ImageOps.guidedFilter(gray,coarse,7,.003)
+        coarse.release()
+        val result=FloatArray(gray.total().toInt())
+        refined.get(0,0,result)
+        refined.release()
+        return result
+    }
+
+    private fun multiplyChannels(rgb:Mat,mask:Mat) {
+        val triplet=Mat()
+        try {
+            Core.merge(listOf(mask,mask,mask),triplet)
+            Core.multiply(rgb,triplet,rgb)
+        } finally { triplet.release() }
+    }
+
+    private fun blend8(img:Mat,layer:Mat,alpha:Mat) {
+        val row=ByteArray(img.cols()*3)
+        val blur=ByteArray(row.size)
+        val mask=ByteArray(img.cols())
+        for(y in 0 until img.rows()) {
+            img.get(y,0,row)
+            layer.get(y,0,blur)
+            alpha.get(y,0,mask)
+            for(x in mask.indices) {
+                val w=mask[x].toInt() and 255
+                if(w==0) continue
+                for(i in 3*x..3*x+2) {
+                    val base=row[i].toInt() and 255
+                    val top=blur[i].toInt() and 255
+                    row[i]=((base*(255-w)+top*w+127)/255).toByte()
+                }
+            }
+            img.put(y,0,row)
+        }
+    }
+
+    private fun catWeight(i:Int,w:Int,h:Int,zone:Int):Float {
+        val x=2f*(i%w+.5f)/w-1f
+        val y=2f*(i/w+.5f)/h-1f
+        val corner=max(abs(x),abs(y))
+        if(zone==0) return 1f-corner
+        val u=if(zone==1 || zone==3) 1f-x else 1f+x
+        val v=if(zone<=2) 1f-y else 1f+y
+        return u*v*corner*.25f
+    }
+
+    private fun kernel(style:BlurStyle,r:Int,zone:Int):Mat {
+        val size=2*r+1
+        val values=FloatArray(size*size)
+        val dx=if(zone==1 || zone==3) .38 else -.38
+        val dy=if(zone<=2) .38 else -.38
+        for(y in -r..r) for(x in -r..r) {
+            val distance=when {
+                style==BlurStyle.HEXAGON -> max(abs(y)/.866,abs(x)+abs(y)*.57735)
+                style==BlurStyle.CAT_EYE && zone!=0 ->
+                    max(hypot(x+dx*r,y+dy*r),hypot(x-dx*r,y-dy*r))
+                else -> hypot(x.toDouble(),y.toDouble())
+            }
+            values[(y+r)*size+x+r]=(r+.62-distance).coerceIn(0.0,1.0).toFloat()
+        }
+        val sum=values.sum().coerceAtLeast(1f)
+        for(i in values.indices) values[i]/=sum
+        return Mat(size,size,CvType.CV_32F).apply { put(0,0,values) }
     }
 }

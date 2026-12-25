@@ -1,13 +1,35 @@
-# HdrCam 3.2
+# HdrCam 3.4
 
 Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
+
+## ફોટાનું રિઝોલ્યુશન
+
+- Previewની ઉપર **MP** પર ટૅપ કરો. Photo, Portrait અને Proમાં આ બટન HDRની બાજુમાં છે. Nightમાં તે ચંદ્રના ચિહ્નની બાજુમાં છે. Videoમાં અલગથી resolution અને FPS પસંદ કરી શકાય છે.
+- **Auto** અગાઉની જેમ સામાન્ય રીતે 13 MP સુધીની સૌથી મોટી 4:3 સાઇઝ પસંદ કરે છે. મેનુમાં કૅમેરાએ આપેલી MP અને પિક્સેલ સાઇઝ દેખાશે. MPનો આંકડો ગોળ કરેલો છે. 50 MP જેવો વિકલ્પ ફોનની કૅમેરા સિસ્ટમ આપે તો જ દેખાશે. ફોટો મોટો કરવા માટે વધારાના પિક્સેલ ઉમેરવામાં આવતા નથી.
+- સાઇઝ પસંદ કરશો એટલે preview ફરી ચાલુ થશે. આગળ અને પાછળના કૅમેરાની પસંદગી અલગથી સાચવવામાં આવે છે. જે લેન્સનું Camera ID એક જ હોય તેમાં પસંદગી પણ એક જ રહે છે. ફોન સાઇઝ સ્વીકારે નહીં તો ઍપ Auto પર પાછી આવે છે. બહાર ટૅપ કરવાથી મેનુ બંધ થશે.
+- ઉદાહરણ તરીકે 4000 × 3000નો ફોટો 12 MP છે. 16:9માં 4000 × 2250 અને 1:1માં 3000 × 3000 થાય છે. બંનેમાં લગભગ 9 MP મળે છે. મેનુમાં Edited પાસે crop અને processing પછીનો અંદાજ દેખાય છે.
+- જાતે પસંદ કરેલી 20 MP સુધીની સાઇઝમાં processing મૂળ રિઝોલ્યુશન પર થાય છે. Autoમાં Settingsની processing quality લાગુ પડે છે. **20 MPથી વધુ** હોય ત્યારે મેમરીનો વપરાશ ઓછો રાખવા મૂળ JPEG પૂરા રિઝોલ્યુશનમાં સાચવવામાં આવે છે. Crop કે effectવાળો ફોટો અલગ સાચવવામાં આવે છે અને તેની લાંબી બાજુ વધુમાં વધુ 4096 પિક્સેલ હોય છે. આથી Galleryમાં બે ફોટા દેખાઈ શકે છે.
+- Slower લખેલી સાઇઝમાં HDR અને Nightના ફોટા માટે વધારે સમય લાગી શકે છે. Maximum sensor modeમાં RAW અને RAW-assisted HDR અટકે છે. સામાન્ય સાઇઝ પસંદ કરવાથી સાચવેલી RAW settings ફરી લાગુ થાય છે.
+
+## Portrait
+
+- Portrait પસંદ કરીને Zoomની ઉપરના **f/2.8** પર ટૅપ કરો. એક વ્યક્તિ માટે f/2.8, ગ્રુપ માટે f/4 અથવા f/5.6 અજમાવો. f/1.4 પર સૌથી વધુ blur અને f/16 પર blur બંધ છે. આ સોફ્ટવેર effect છે. ફોનનું લેન્સ બદલાતું નથી.
+- Natural, Cat Eye અને Hexagonમાંથી bokeh પસંદ કરી શકો છો. 1× અને 2×ના વિકલ્પ લેન્સની ક્ષમતા પ્રમાણે દેખાય છે. 2× ડિજિટલ ઝૂમ પણ હોઈ શકે છે.
+- Live previewમાં વ્યક્તિ પાછળનો અંદાજિત blur દેખાય છે. કેમેરા કે વ્યક્તિ ઝડપથી હલે ત્યારે preview થોડી વાર માટે અટકે છે. Settingsમાં Gradual blur with depth ચાલુ હોય તો ફોટો લીધા પછી અંતર પ્રમાણે blur થાય છે. Subject ઓળખાય નહીં તો ફોટો blur વગર સાચવવામાં આવે છે.
+- HDR, AI અને Beauty અલગ રહે છે. મૂળ રંગો માટે Beauty બંધ અને Filter → Original રાખો.
+
+## Night
+
+- ચંદ્રના ચિહ્ન પર ટૅપ કરીને Auto, Handheld અથવા Tripod પસંદ કરો. Tripod માટે ફોન સ્થિર ટેકા પર મૂકો. પ્રકાશ અને હલનચલન પ્રમાણે 3થી 12 ફ્રેમનું આયોજન થાય છે. Flash On હોય તો એક ફોટો લેવાય છે. Nightમાં Auto flash બંધ રહે છે.
+- Protect street lights ચાલુ હોય ત્યારે તેજ લાઇટ માટે ટૂંકા exposureની વધારાની ફ્રેમ વપરાઈ શકે છે. Shadow brightness ડાર્ક ભાગોમાં પ્રકાશ વધારવાનું પ્રમાણ નક્કી કરે છે. રંગીન લાઇટ અને એકદમ કાળા ભાગો પર તેની અસર મર્યાદિત છે.
+- Hold still દેખાય ત્યાં સુધી ફોન સ્થિર રાખો. પછી થંબનેલ પરની રિંગમાં background processing ચાલુ રહે છે. Galleryમાં તૈયાર ફોટાના નામની શરૂઆત HDR_PORTRAIT_ અથવા HDR_NIGHT_ થી થાય છે.
 
 ## ફોટો લેવા માટે
 
 - રોજિંદા ફોટા માટે HDR → Auto અને Style → Natural પસંદ કરો. એપ પહેલા લીધેલા ફોટામાં પ્રકાશ અને પડછાયા માપીને Off, Normal, High અથવા Extreme પસંદ કરે છે. તમે જાતે પણ ત્રણમાંથી કોઈ એક સ્તર પસંદ કરી શકો છો.
 - કાળા કપડાં, વાળ કે દીવાલમાં દાણાદાર noise દેખાય તો AI → Balanced અજમાવો. અંધારામાં વ્યક્તિ સ્થિર હોય તો પાંચ ફ્રેમ સુધી લઈ શકે છે. હલનચલન હોય ત્યારે ઓછી ફ્રેમ લે છે.
 - Beautyમાં Natural, Light અને Studio પ્રીસેટ છે. Texture વધારવાથી સ્કિનની ઝીણી વિગતો વધુ જળવાય છે. De-shine ચહેરા પરની ચમક ઘટાડે છે. ચહેરાના આકારના ફેરફારો માટે અલગ સ્લાઇડર છે.
-- GitHub Actionsમાં main branch પર push કર્યા પછી build શરૂ થાય છે. સફળ runના Artifactsમાંથી HdrCam-3.2-debug ડાઉનલોડ કરીને ZIP ખોલો. તેમાં app-debug.apk મળશે. GitHub buildનું package અલગ છે એટલે અગાઉની 3.1ની સાથે રાખી શકાય છે. નવા runnerની signing key બદલાઈ શકે એટલે બે GitHub builds વચ્ચે સીધું update ન પણ થાય.
+- [GitHub Releases](https://github.com/RRohanrathva/Camera-/releases/tag/v3.4) ખોલીને Assetsમાંથી **HdrCam-3.4.apk** પસંદ કરો. આ APK Android 12 કે તેથી નવા arm64 ફોન માટે છે. જૂનું GitHub debug વર્ઝન સાથે રાખી શકાય છે. Signing key બદલાય તો સીધું update થઈ શકશે નહીં.
 
 ## બારી સામે ફોટો
 
@@ -17,7 +39,7 @@ Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
 
 ## ફોન પર શરૂઆત
 
-આ APK **HdrCam 3.2** તરીકે જૂની appની સાથે install થાય છે. જૂની appની private files અને settings આમાં આવતી નથી. જૂની app કાઢવાની જરૂર નથી. Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
+HdrCam 3.4 ખોલીને Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
 
 - બારી પાસે વ્યક્તિના ફોટા માટે **HDR → Extreme → Natural** અજમાવો. Settingsમાં Subject Lock અને Protect foreground with depth ચાલુ રાખો. ચહેરો અને કપડાં મૂળ ફોટાની સૌથી નજીક રાખવા AI અને Beauty બંધ રાખો અને Filtersમાં Original પસંદ કરો.
 - ઓરડામાં noise માટે **AI → Balanced** અજમાવો. સ્થિર દૃશ્ય માટે Ultra વધુ ફ્રેમ લઈ શકે છે. AI અને HDR સ્વતંત્ર છે. AI, Beauty અને Filters ચાલુ કરશો તો તેમની અસર subject પર પણ થઈ શકે છે.
@@ -38,7 +60,7 @@ chmod +x gradlew
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. To publish, configure a private release signing key. The inherited release build type points to the debug key. Signing keys are excluded from this archive. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
+On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. Release builds are unsigned until the signing step. A push to main with a commit message starting with `[release v3.4] ` builds, signs, verifies and publishes the APK and checksum for this version. Other pushes only build the debug artifact. Keep the signing key out of Git. To reuse a PKCS12 key with matching key and store passwords, configure the Actions secrets `HDRCAM_KEYSTORE_BASE64`, `HDRCAM_KEYSTORE_PASSWORD` and `HDRCAM_KEY_ALIAS`. Without them the 3.4 workflow uses a temporary key discarded after signing. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
 
 ## Capture and delivery
 
@@ -54,6 +76,12 @@ On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/
 - Video uses standard Camera2 sessions, H.264 and AAC. Offered profiles depend on the selected lens, exposed size and frame-duration information, available AE ranges and codec reports. Rates are targets. Actual frame delivery depends on lighting, GPU and device limits. Filters use an external texture and a shared RGB transform before the recorder. The fallback direct recorder offers Original only if the GPU session cannot be configured.
 - Local models and licensing details are in licenses/MODELS.md. The optional general segmentation module is delivered by Play services. There is no photo upload in this processing pipeline.
 
+## Portrait and Night processing
+
+The portrait renderer derives its focal plane from a robust percentile of subject inverse depths. It integrates three weighted blur radii using approximately linear RGB, foreground exclusion and local highlight contrast. An additional confidence check at the output resolution guards fine strands. Without reliable depth it uses a subject-only mask. The low-resolution person preview approximates the final effect. It omits depth and off-centre Cat Eye kernels. Detection, hair boundaries and depth can be imperfect.
+
+Night reserves an independent safety JPEG. When supported, subsequent nominally equal exposures trade integration time against ISO according to the profile, motion and people in the scene. Captures are checked against sensor results. Short exposures for lamps are merged separately. Temporal alignment and motion rejection precede a single denoising pass and edge-aware shadow lift. Night controls remain separate from the saved Photo HDR choice. Flash, low storage, movement, unsupported requests and alignment failure can reduce the usable count. All processing runs on-device.
+
 ## Verification on a phone
 
 1. With Original and Keep unedited original enabled, shoot a backlit subject and a bright window. Check both items in Gallery after processing. Compare hair, clothing, shadows and the window. Repeat with a moving subject.
@@ -62,4 +90,10 @@ On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/
 4. Try each offered profile using both cameras. Compare a clip with Original and one with Mono. Check audio sync, orientation, torch, recording timer, playback and Gallery visibility.
 5. Try optional RAW at 1× only after the standard path works. Check camera stability, duration and storage.
 
-Local tests exercise settings, exposure planning, filters, failure paths and storage decisions. See verification/PipelineCheck.java for synthetic desktop OpenCV checks. These cannot prove device-specific Camera2, MediaStore, GPU or thermal behaviour.
+6. Compare Portrait at f/1.4, f/2.8 and f/16 against foliage and small lights. Check fine hair, glasses, a group, near objects, a scene without people, each bokeh shape and the unblurred fallback.
+7. Compare Night Auto, Handheld and Tripod on the same street at dusk. Try a moving person, a static sign and a frame with a bright street light. Verify actual progress, follow-up shots and completion in Gallery.
+
+8. Compare the MP rows with the Gallery details for an unedited 4:3 capture. Check the cropped result at 16:9 and 1:1. Select separate front and rear sizes, relaunch, switch to Video and return. Verify that Auto resets only the active camera.
+9. If offered, try a maximum-resolution capture and a slow JPEG burst. Check the full JPEG dimensions, the processed copy and RAW status. If the session is rejected, check the Auto fallback and the message.
+
+Local tests exercise exact size selection, crop estimates, settings, exposure planning, filters, failure paths and storage decisions. See verification/PipelineCheck.java and verification/ModeCheck.java for synthetic desktop OpenCV checks. These cannot prove device-specific Camera2, MediaStore, GPU or thermal behaviour.

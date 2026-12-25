@@ -19,6 +19,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
     private var warning = ""
     private var recoveredHighlights=false
     private var status=""
+    private var nightMerged=1
 
     override suspend fun doWork(): Result = withContext(Dispatchers.Default) {
         val uri = Uri.parse(inputData.getString(KEY_URI) ?: return@withContext Result.success())
@@ -44,7 +45,11 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
             ensureActive()
             if(format!=null) {
                 stage("Saving")
-                val label=if(recoveredHighlights) "HDR_${settings.hdr.name}_" else "HDR_EDIT_"
+                val label=when(inputData.getString(KEY_MODE)) {
+                    CaptureMode.NIGHT.name -> "HDR_NIGHT_"
+                    CaptureMode.PORTRAIT.name -> "HDR_PORTRAIT_"
+                    else -> if(recoveredHighlights) "HDR_${settings.hdr.name}_" else "HDR_EDIT_"
+                }
                 val name=label+MediaSaver.name(format.ext).removePrefix("HDR_")
                 result=Delivery.finish(settings.keepOriginal,generation,
                     current={ MediaSaver.generation(ctx,uri) },
@@ -68,7 +73,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
     /** Rank downscaled samples to avoid decoding every full image twice. */
     private suspend fun stack(group:List<File>,s:CameraSettings, label:String,strict:Boolean):Mat {
         if(group.size==1) return ImageOps.load(group.first(),s.quality.maxSide)
-        val best=group.take(3).maxBy { file ->
+        val best=group.take(if(label=="Night") 5 else 3).maxBy { file ->
             val sample=ImageOps.load(file,720)
             try { TemporalStack.sharpness(sample) } finally { sample.release() }
         }
@@ -82,7 +87,10 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                 stage("$label ${++i}/${group.size}")
                 val next=ImageOps.load(file,s.quality.maxSide)
                 val aligned=try { Alignment.align(anchor,next) } finally { next.release() }
-                if(aligned!=null) try { stack.add(aligned) } finally { aligned.release() }
+                if(aligned!=null) try {
+                    stack.add(aligned)
+                    if(label=="Night") nightMerged++
+                } finally { aligned.release() }
             }
             return stack.output
         } catch(err:Throwable) {
@@ -99,25 +107,34 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         val ratio = inputData.getFloat("ratio",.75f)
         val beauty = s.beautyOn && s.density>0
         val groups=files.indices.groupBy({ exposure?.getOrNull(it) ?: if(it==0) 0f else -2f },{files[it]})
-        val hdr=groups.keys.any { it!=0f } && mode!=CaptureMode.NIGHT
+        val night=mode==CaptureMode.NIGHT
+        val portrait=mode==CaptureMode.PORTRAIT && s.portraitBlur && s.aperture<16f
+        val hdr=groups.keys.any { it!=0f } && (!night || s.nightLights)
+        // Lamp recovery has a separate setting and cannot mutate the saved Photo HDR state.
+        val hdrSettings=if(night) s.copy(hdr=HdrMode.HIGH,style=HdrStyle.NATURAL,cutoff=242,
+            recovery=82,subjectLock=true,useDepth=false,rawHdr=false) else s
         val plain=mode==CaptureMode.PHOTO && !beauty && !s.ai &&
-            s.look==Look.ORIGINAL && s.ratio==FrameRatio.STANDARD && s.format==SaveFormat.JPEG
+            s.look==Look.ORIGINAL && s.ratio==FrameRatio.STANDARD && s.format==SaveFormat.JPEG &&
+            inputData.getBoolean("sourceStandard",true)
         if(!hdr && s.hdr==HdrMode.EXTREME && (mode==CaptureMode.PHOTO || mode==CaptureMode.PORTRAIT))
             status="HDR skipped • no short exposure. Check flash and storage."
         if (files.size==1 && plain) return null
-        var image=stack(groups.getValue(0f),s,if(mode==CaptureMode.NIGHT) "Night" else "Clean", !s.ai || s.motionGuard)
+        var image=stack(groups.getValue(0f),s,if(night) "Night" else "Clean", night || !s.ai || s.motionGuard)
         var subject:Mat? = null
+        var depth:Mat? = null
         try {
-            if (s.ai || mode==CaptureMode.PORTRAIT || hdr && s.subjectLock) {
+            if (s.ai || portrait || hdr && hdrSettings.subjectLock) {
                 stage("Subject")
                 subject = SubjectMasker.mask(ctx,image,2+s.feather/6)
             }
-            if (hdr) {
+            if ((hdr && hdrSettings.subjectLock && hdrSettings.useDepth) ||
+                (portrait && s.portraitDepth && subject!=null)) {
                 stage("Depth")
-                val depth = if (s.subjectLock && s.useDepth) SceneModels.estimate(ctx,image,true) else null
-                val guard = SceneModels.protection(subject,depth,s.subjectLock)
-                depth?.release()
-                val fusion = ProportionalHdrMerger(image,guard,s)
+                depth=SceneModels.estimate(ctx,image,true)
+            }
+            if (hdr) {
+                val guard = SceneModels.protection(subject,depth.takeIf { hdrSettings.useDepth },hdrSettings.subjectLock)
+                val fusion = ProportionalHdrMerger(image,guard,hdrSettings)
                 guard?.release()
                 try {
                     var alignedShort=0
@@ -125,7 +142,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                         if(ev==0f) continue
                         stage("Align")
                         val next=stack(frames,s,"Stack",true)
-                        if(s.rawHdr && ev<0f && frames.any { File(it.parentFile,it.nameWithoutExtension+".stamp").exists() }) {
+                        if(hdrSettings.rawHdr && ev<0f && frames.any { File(it.parentFile,it.nameWithoutExtension+".stamp").exists() }) {
                             stage("RAW")
                             if(!runCatching { RawHighlights.apply(next,frames) }.getOrDefault(false))
                                 warning="RAW guide unavailable • JPEG HDR used"
@@ -162,20 +179,32 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                     if(plain && !recoveredHighlights && fusion.shadows==0) return null
                 } finally { fusion.close() }
             }
-            if (s.ai) {
+            if (night) {
+                stage("Night light")
+                NightFinish.apply(image,subject,s)
+                status=if(nightMerged>1) "Night • $nightMerged aligned frames" else "Night • single frame"
+                if(recoveredHighlights) status+=" • lights protected"
+            } else if (s.ai) {
                 stage("AI light")
                 Finish.enhance(image,subject,s.aiStrength,s)
+            }
+            if(portrait) {
+                stage("Portrait")
+                try {
+                    when(PortraitBokehEngine.apply(image,subject,depth.takeIf { s.portraitDepth },s.blurStyle,s.aperture)) {
+                        PortraitBokehEngine.Result.NO_SUBJECT -> warning="No clear subject • saved without blur"
+                        PortraitBokehEngine.Result.MASK -> if(s.portraitDepth) status="Portrait • subject blur without depth"
+                        else -> Unit
+                    }
+                } catch(e:CvException) {
+                    Log.w("HdrWorker","Bokeh unavailable",e)
+                    warning="Saved without portrait blur"
+                }
             }
             if (beauty) {
                 stage("Beauty")
                 runCatching { BeautyEngine.apply(ctx,image,s.beauty,s.density) }
                     .onFailure { warning="Beauty skipped"; Log.w("HdrWorker",warning,it) }
-            }
-            if (mode==CaptureMode.PORTRAIT && subject!=null && Core.minMaxLoc(subject).maxVal > .5) {
-                stage("Portrait")
-                val full = ImageOps.resize(subject,image.size())
-                PortraitBokehEngine.apply(image,full,s.blurStyle,s.aperture)
-                full.release()
             }
             val crop=Finish.crop(image,ratio)
             stage("Finishing")
@@ -194,7 +223,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                     SaveFormat.JPEG
                 }
             } finally { bitmap.recycle() }
-        } finally { image.release(); subject?.release() }
+        } finally { image.release(); subject?.release(); depth?.release() }
     }
 
     private suspend fun stage(name:String) {
@@ -210,14 +239,15 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         private const val KEY_SETTINGS="settings"
         private const val KEY_MODE="mode"
         fun enqueue(context:Context, uri:Uri, frames:List<File>, settings:CameraSettings,
-                    mode:CaptureMode, stops:FloatArray=floatArrayOf(), ratio:Float=.75f, generation:Long=-1L, measuredShort:Float?=null):java.util.UUID {
+                    mode:CaptureMode, stops:FloatArray=floatArrayOf(), ratio:Float=.75f, generation:Long=-1L, measuredShort:Float?=null,
+                    sourceStandard:Boolean=true):java.util.UUID {
             val request=OneTimeWorkRequestBuilder<ImageProcessorWorker>()
                 .addTag(WORK_TAG)
                 .addTag("shot-"+frames.first().parentFile!!.name)
                 .setInputData(workDataOf(KEY_URI to uri.toString(),
                     KEY_FRAMES to frames.map { it.path }.toTypedArray(), KEY_SETTINGS to settings.toJson(),
                     KEY_MODE to mode.name, "generation" to generation, "exposures" to stops, "ratio" to ratio,
-                    "measuredShort" to (measuredShort ?: 0f)))
+                    "sourceStandard" to sourceStandard, "measuredShort" to (measuredShort ?: 0f)))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork("image_queue",
                 ExistingWorkPolicy.APPEND_OR_REPLACE,request)

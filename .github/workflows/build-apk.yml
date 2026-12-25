@@ -1,4 +1,4 @@
-name: Build HdrCam 3.2
+name: Build HdrCam 3.4
 on:
   push:
     branches: [main]
@@ -8,6 +8,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      publish: ${{ steps.variant.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,13 +22,109 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Fetch and verify camera models
         run: bash verification/fetch_models.sh
+      - id: variant
+        name: Select release only on an explicit version commit
+        env:
+          PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release v3.4] ') }}
+        run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - name: Test and build
+        env:
+          PUBLISH: ${{ steps.variant.outputs.publish }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew -PciCamera=true testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          tasks=(testDebugUnitTest assembleDebug)
+          if [[ "$PUBLISH" == true ]]; then tasks+=(assembleRelease); fi
+          ./gradlew -PciCamera=true "${tasks[@]}" --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: HdrCam-3.2-debug
+          name: HdrCam-3.4-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Sign the release APK
+        if: steps.variant.outputs.publish == 'true'
+        env:
+          SIGNING_STORE: ${{ secrets.HDRCAM_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.HDRCAM_KEYSTORE_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.HDRCAM_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          store=$(mktemp -d "$RUNNER_TEMP/hdrcam.XXXXXXXX")
+          trap 'rm -rf "$store"' EXIT
+          if [[ -n "$SIGNING_STORE" || -n "$SIGNING_PASSWORD" || -n "$SIGNING_ALIAS" ]]; then
+            : "${SIGNING_STORE:?}" "${SIGNING_PASSWORD:?}" "${SIGNING_ALIAS:?}"
+            printf %s "$SIGNING_STORE" | base64 -d > "$store/private.p12"
+            note="Signed with the configured HdrCam release key."
+          else
+            # No permanent signing configuration was supplied for this first release.
+            export SIGNING_PASSWORD="$(openssl rand -hex 32)"
+            SIGNING_ALIAS=hdrcam
+            keytool -genkeypair -storetype PKCS12 -keystore "$store/private.p12" \
+              -storepass:env SIGNING_PASSWORD -alias "$SIGNING_ALIAS" -keyalg RSA \
+              -keysize 3072 -validity 10000 -dname 'CN=HdrCam 3.4'
+            note="This standalone APK uses a one-time signing key. A future build with another key will require a fresh install. Back up your settings before uninstalling."
+          fi
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p dist
+          "$bt/apksigner" sign --ks "$store/private.p12" --ks-key-alias "$SIGNING_ALIAS" \
+            --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --v4-signing-enabled false \
+            --out dist/HdrCam-3.4.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          printf '%s\n' "$note" > dist/signing.txt
+      - name: Verify signature, build identity and models
+        if: steps.variant.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          cd dist
+          apk=HdrCam-3.4.apk
+          "$bt/apksigner" verify --verbose --print-certs "$apk"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep "^package: name='com.hdrcam.app' versionCode='7' versionName='3.4'" "$RUNNER_TEMP/badging"
+          grep "^sdkVersion:'31'" "$RUNNER_TEMP/badging"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
+          unzip -tq "$apk"
+          for model in depth.tflite selfie.tflite face_landmarker.task; do
+            unzip -p "$apk" "assets/$model" | cmp - "../app/src/main/assets/$model"
+          done
+          sha256sum "$apk" | tee "$apk.sha256"
+      - uses: actions/upload-artifact@v4
+        if: steps.variant.outputs.publish == 'true'
+        with:
+          name: HdrCam-3.4-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HdrCam-3.4-release
+      - name: Publish verified APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c HdrCam-3.4.apk.sha256
+          cat > notes.md <<'NOTES'
+          Download **HdrCam-3.4.apk** below for Android 12 or later on arm64 devices.
+
+          - Choose the photo resolution from the MP control next to HDR. Options depend on the selected camera.
+          - Portrait offers Natural, Cat Eye and Hexagon bokeh with adjustable blur.
+          - Night includes Auto, Handheld and Tripod modes with highlight protection.
+
+          The release package is `com.hdrcam.app`. The earlier GitHub debug package `com.hdrcam.app.ci` can remain installed.
+
+          NOTES
+          cat signing.txt >> notes.md
+          gh release create v3.4 HdrCam-3.4.apk HdrCam-3.4.apk.sha256 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'HdrCam 3.4' --notes-file notes.md
+          gh release view v3.4 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft

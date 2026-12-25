@@ -86,6 +86,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var savingVideo=false
     var recording by mutableStateOf(false); private set
     var countdown by mutableStateOf(0); private set
+    var nightProgress by mutableStateOf<Pair<Int,Int>?>(null); private set
+    var sceneMoving by mutableStateOf(false); private set
+    var portraitReady by mutableStateOf(false); private set
     var histogram by mutableStateOf(IntArray(64)); private set
     var lastUri by mutableStateOf<Uri?>(null); private set
     var thumbnail by mutableStateOf<Bitmap?>(null); private set
@@ -100,6 +103,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             val recovered=withContext(Dispatchers.IO) { ShotStore.recover(app) }
             if(recovered>0) { message="Recovered $recovered photo(s)"; refreshThumbnail() }
         }
+        controller.onNightProgress = { current,total -> nightProgress=current to total }
         controller.onOriginal = { uri ->
             lastWork=null
             lastUri=uri
@@ -127,6 +131,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         controller.setTorch(torch)
     }
 
+    fun configurePhoto(spec:PhotoSpec?) {
+        if(mode==CaptureMode.VIDEO || busy || recording || !ready) return
+        val lens=info.cameraId
+        if(spec!=null && info.photos?.find(spec.key)!=spec) return
+        if(settings.value.photoSizes[lens]==spec?.key) return
+        edit {
+            it.copy(photoSizes=if(spec==null) it.photoSizes-lens else it.photoSizes+(lens to spec.key))
+        }
+        restart()
+    }
+
     fun configureVideo(spec:VideoSpec) {
         if(mode!=CaptureMode.VIDEO || recording || busy || !ready) return
         val chosen=VideoSpec.choose(info.videoOptions,spec)
@@ -152,6 +167,36 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (recording) stopVideo(reopen = false) else if(!savingVideo) controller.close()
     }
 
+    private suspend fun openPhoto(surface:SurfaceTexture, pref:CameraSettings) {
+        val raw=pref.raw || pref.rawHdr
+        suspend fun open(sizes:Map<String,String>) {
+            try {
+                controller.open(surface,front,zoom,false,raw,preferredPhotos=sizes)
+            } catch(cancel:CancellationException) { throw cancel }
+              catch(error:Exception) {
+                if(!raw || !controller.info.rawActive) throw error
+                controller.open(surface,front,zoom,false,false,preferredPhotos=sizes)
+            }
+        }
+
+        try {
+            open(pref.photoSizes)
+        } catch(cancel:CancellationException) { throw cancel }
+          catch(error:Exception) {
+            if(!controller.info.manualSize) throw error
+            // A reported JPEG size can still be rejected together with this preview.
+            open(emptyMap())
+        }
+        val active=controller.info
+        val lens=active.cameraId
+        if(!active.manualSize && lens in pref.photoSizes) {
+            edit { it.copy(photoSizes=it.photoSizes-lens) }
+            message="Size unavailable • Auto ${active.photoSpec?.mp} MP"
+        } else if(raw && !active.rawActive) {
+            message="RAW unavailable • using JPEG"
+        }
+    }
+
     fun restart() {
         val s = surface?.takeIf { !it.isReleased } ?: return
         if(paused || savingVideo) return
@@ -162,21 +207,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val pref=if(changed) live.value else store.settings.first()
                     val video=mode==CaptureMode.VIDEO
-                    val raw=(pref.raw || pref.rawHdr) && !video
                     val wanted=VideoSpec(pref.videoHeight,pref.videoFps)
-                    try { controller.open(s,front,zoom,video,raw,wanted) }
+                    if(!video) openPhoto(s,pref)
+                    else try { controller.open(s,front,zoom,true,false,wanted) }
                     catch (cancel:CancellationException) { throw cancel }
                     catch (err:Exception) {
-                        if(video) {
-                            try { controller.open(s,front,zoom,true,false,wanted,false) }
-                            catch(cancel:CancellationException) { throw cancel }
-                            catch(e:Exception) { controller.open(s,front,zoom,true,false,VideoSpec(),false) }
-                            message="This video mode supports Original only"
-                        } else {
-                            if(!raw) throw err
-                            controller.open(s,front,zoom,false,false)
-                            message="RAW unavailable • using JPEG"
-                        }
+                        try { controller.open(s,front,zoom,true,false,wanted,false) }
+                        catch(cancel:CancellationException) { throw cancel }
+                        catch(e:Exception) { controller.open(s,front,zoom,true,false,VideoSpec(),false) }
+                        message="This video mode supports Original only"
                     }
                     torch=video && torch && controller.info.torchAvailable
                     if(video) {
@@ -205,6 +244,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (recording || busy || m == mode) return
         val videoChanged = (m == CaptureMode.VIDEO) != (mode == CaptureMode.VIDEO)
         torch=false
+        portraitReady=false
         mode = m
         if (videoChanged) restart() else controller.update(newPro = pro.takeIf { m == CaptureMode.PRO })
     }
@@ -263,6 +303,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         controller.shadows=a.shadows
         controller.moving=a.moving
         controller.scene=a.scene
+        sceneMoving=a.moving
+        portraitReady=mode==CaptureMode.PORTRAIT && a.hasPortrait
         if((busy && countdown==0) || tapped!=null || mode==CaptureMode.PRO && pro.focus>=0f) return
         val next=a.target
         if (next==null) {
@@ -307,7 +349,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 val shotMode = mode
                 val ratio=snapshot.ratio.portrait(screenRatio)
                 val out = cameraLock.withLock { controller.capture(snapshot, shotMode) }
-                lastWork=ImageProcessorWorker.enqueue(getApplication(),out.uri,out.frames,out.resolved,shotMode,out.stops,ratio,out.generation,out.measuredShort)
+                lastWork=ImageProcessorWorker.enqueue(getApplication(),out.uri,out.frames,out.resolved,shotMode,out.stops,ratio,out.generation,out.measuredShort,
+                    sourceStandard=info.photoSpec?.standard!=false)
                 if(out.reopen) restart()
             } catch (timeout:TimeoutCancellationException) {
                 message="Camera timed out. Reopening…"
@@ -317,6 +360,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 restart()
             } finally {
                 countdown = 0
+                nightProgress=null
                 busy = false
             }
         }

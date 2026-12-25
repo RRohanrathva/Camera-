@@ -42,6 +42,12 @@ data class CameraSettings(
     val oisPriority: Boolean = true,
     val blurStyle: BlurStyle = BlurStyle.CIRCULAR,
     val aperture: Float = 2.8f,
+    val portraitBlur:Boolean=true,
+    val portraitDepth:Boolean=true,
+    val portraitPreview:Boolean=true,
+    val nightProfile:NightProfile=NightProfile.AUTO,
+    val nightLights:Boolean=true,
+    val nightLift:Int=58,
     val feather: Int = 50,
     val beautyOn: Boolean = false,
     val density: Int = 60,
@@ -80,6 +86,7 @@ data class CameraSettings(
     val videoFps: Int = 30,
     val saveShort:Boolean=false,
     val rawHdr:Boolean=false,
+    val photoSizes: Map<String, String> = emptyMap(),
     val raw: Boolean = false
 ) {
     fun toJson(): String = JSONObject()
@@ -92,6 +99,12 @@ data class CameraSettings(
         .put("ois", oisPriority)
         .put("blur", blurStyle.name)
         .put("aperture", aperture.toDouble())
+        .put("portraitBlur",portraitBlur)
+        .put("portraitDepth",portraitDepth)
+        .put("portraitPreview",portraitPreview)
+        .put("nightProfile",nightProfile.name)
+        .put("nightLights",nightLights)
+        .put("nightLift",nightLift)
         .put("feather", feather)
         .put("beautyOn", beautyOn)
         .put("density", density)
@@ -129,6 +142,7 @@ data class CameraSettings(
         .put("videoFps", videoFps)
         .put("saveShort",saveShort)
         .put("rawHdr",rawHdr)
+        .put("photoSizes", JSONObject(photoSizes))
         .put("raw", raw)
         .put("smooth", beauty.smooth)
         .put("blemish", beauty.blemish)
@@ -164,7 +178,13 @@ data class CameraSettings(
                 subjectLock = o.optBoolean("lock", d.subjectLock),
                 oisPriority = o.optBoolean("ois", d.oisPriority),
                 blurStyle = o.enum("blur", d.blurStyle),
-                aperture = o.optDouble("aperture", 2.8).toFloat().coerceIn(1.4f, 8f),
+                aperture = o.optDouble("aperture", 2.8).toFloat().coerceIn(1.4f, 16f),
+                portraitBlur=o.optBoolean("portraitBlur",d.portraitBlur),
+                portraitDepth=o.optBoolean("portraitDepth",d.portraitDepth),
+                portraitPreview=o.optBoolean("portraitPreview",d.portraitPreview),
+                nightProfile=o.enum("nightProfile",d.nightProfile),
+                nightLights=o.optBoolean("nightLights",d.nightLights),
+                nightLift=o.optInt("nightLift",d.nightLift).coerceIn(0,100),
                 feather = o.optInt("feather", d.feather).coerceIn(0, 100),
                 beautyOn = o.optBoolean("beautyOn", d.beautyOn),
                 density = o.optInt("density", d.density).coerceIn(0, 100),
@@ -219,6 +239,12 @@ data class CameraSettings(
                 videoFps = o.optInt("videoFps", d.videoFps),
                 saveShort=o.optBoolean("saveShort",false),
                 rawHdr=o.optBoolean("rawHdr",false),
+                photoSizes = o.optJSONObject("photoSizes")?.let { saved ->
+                    saved.keys().asSequence().mapNotNull { lens ->
+                        val key = saved.optString(lens)
+                        if (key.matches(Regex("[1-9][0-9]{0,5}x[1-9][0-9]{0,5}"))) lens to key else null
+                    }.toMap()
+                }.orEmpty(),
                 raw = o.optBoolean("raw", d.raw)
             )
         }

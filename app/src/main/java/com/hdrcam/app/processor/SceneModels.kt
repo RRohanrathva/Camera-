@@ -13,35 +13,43 @@ import kotlin.math.*
 /** Keeps only the two small probability maps in memory. Depth is relative inverse depth. */
 object SceneModels {
     private const val N = 256
-    private fun run(context: Context, rgb: Mat, depth: Boolean): Mat {
-        val name = if (depth) "depth.tflite" else "selfie.tflite"
-        val model = context.assets.openFd(name).use { asset ->
+    /** The viewfinder owns one reusable interpreter. A capture worker gets
+     * its own instance, so preview and rendering never share tensor buffers. */
+    class Session(context:Context,private val depth:Boolean):AutoCloseable {
+        private val name=if(depth) "depth.tflite" else "selfie.tflite"
+        private val model=context.assets.openFd(name).use { asset ->
             FileInputStream(asset.fileDescriptor).channel.use {
-                it.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.declaredLength)
+                it.map(FileChannel.MapMode.READ_ONLY,asset.startOffset,asset.declaredLength)
             }
         }
-        val small = ImageOps.resize(rgb, Size(N.toDouble(), N.toDouble()), Imgproc.INTER_AREA)
-        val bytes = ByteArray(N*N*3)
-        small.get(0,0,bytes)
-        small.release()
-        val input = ByteBuffer.allocateDirect(bytes.size*4).order(ByteOrder.nativeOrder())
-        val mean = floatArrayOf(.485f,.456f,.406f)
-        val deviation = floatArrayOf(.229f,.224f,.225f)
-        for (i in bytes.indices) {
-            val value = (bytes[i].toInt() and 255) / 255f
-            input.putFloat(if (depth) (value - mean[i%3])/deviation[i%3] else value)
+        private val engine=Interpreter(model,Interpreter.Options().setNumThreads(2))
+        private val bytes=ByteArray(N*N*3)
+        private val input=ByteBuffer.allocateDirect(bytes.size*4).order(ByteOrder.nativeOrder())
+        private val output=ByteBuffer.allocateDirect(N*N*4).order(ByteOrder.nativeOrder())
+        private val values=FloatArray(N*N)
+        private val mean=floatArrayOf(.485f,.456f,.406f)
+        private val deviation=floatArrayOf(.229f,.224f,.225f)
+        fun infer(rgb:Mat):Mat {
+            val small=ImageOps.resize(rgb,Size(N.toDouble(),N.toDouble()),Imgproc.INTER_AREA)
+            small.get(0,0,bytes)
+            small.release()
+            input.rewind()
+            for(i in bytes.indices) {
+                val value=(bytes[i].toInt() and 255)/255f
+                input.putFloat(if(depth) (value-mean[i%3])/deviation[i%3] else value)
+            }
+            input.rewind()
+            output.rewind()
+            engine.run(input,output)
+            output.rewind()
+            output.asFloatBuffer().get(values)
+            return Mat(N,N,CvType.CV_32F).apply { put(0,0,values) }
         }
-        input.rewind()
-        val output = ByteBuffer.allocateDirect(N*N*4).order(ByteOrder.nativeOrder())
-        Interpreter(model, Interpreter.Options().setNumThreads(2)).use { it.run(input,output) }
-        output.rewind()
-        val values = FloatArray(N*N)
-        output.asFloatBuffer().get(values)
-        return Mat(N,N,CvType.CV_32F).apply { put(0,0,values) }
+        override fun close() { engine.close() }
     }
 
     fun estimate(context: Context, rgb: Mat, depth: Boolean): Mat? = try {
-        run(context,rgb,depth)
+        Session(context,depth).use { it.infer(rgb) }
     } catch (e: Exception) {
         Log.w("SceneModels","Inference unavailable",e)
         null

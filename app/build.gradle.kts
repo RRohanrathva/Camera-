@@ -12,8 +12,8 @@ android {
         applicationId = "com.hdrcam.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 5
-        versionName = "3.2"
+        versionCode = 7
+        versionName = "3.4"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
@@ -22,7 +22,6 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug") // replace before publishing
         }
     }
     compileOptions {

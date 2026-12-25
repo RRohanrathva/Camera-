@@ -41,12 +41,14 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
     val preview=vm.info.previewSize
     val ratio=preview.height.toFloat()/preview.width
     var view by remember { mutableStateOf<TextureView?>(null) }
-    var beautyFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var effectFrame by remember { mutableStateOf<Bitmap?>(null) }
     val state by rememberUpdatedState(s)
     val activePanel by rememberUpdatedState(panel)
     val stepMode by rememberUpdatedState(onModeStep)
     val onFrame by rememberUpdatedState(onSample)
     val video=vm.mode==CaptureMode.VIDEO
+    val portrait=vm.mode==CaptureMode.PORTRAIT
+    val showBokeh=portrait && s.portraitBlur && s.portraitPreview && s.aperture<16f
     val filter=when {
         compare || video && !vm.info.videoFilters -> Look.ORIGINAL
         video -> s.videoLook
@@ -58,8 +60,8 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
             if(filter!=Look.ORIGINAL) colorFilter=ColorMatrixColorFilter(filter.matrix(amount))
         }
     }
-    LaunchedEffect(view,vm.ready,vm.front,preview) {
-        beautyFrame=null
+    LaunchedEffect(view,vm.ready,vm.front,preview,portrait,showBokeh) {
+        effectFrame=null
         val source=view ?: return@LaunchedEffect
         if(!vm.ready) return@LaunchedEffect
         val tracker=PreviewTracker(ctx.applicationContext)
@@ -69,6 +71,7 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
                 val options=state
                 val beauty=activePanel=="Beauty" && options.beautyOn
                 val filters=activePanel=="Filters"
+                val bokeh=showBokeh && !vm.busy
                 val w=if(beauty) 384 else 288
                 val h=((w/ratio).roundToInt()/2)*2
                 if(touch!=vm.touchVersion) {
@@ -79,17 +82,17 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
                 if(image!=null) {
                     val zoom=vm.zoom
                     val output=try {
-                        withContext(Dispatchers.Default) { tracker.analyze(image,options,zoom,beauty) }
+                        withContext(Dispatchers.Default) { tracker.analyze(image,options,zoom,beauty,bokeh) }
                     } catch(e:CancellationException) { throw e }
                       catch(e:Exception) { android.util.Log.w("Finder","Frame skipped",e); null }
                     if(filters) onFrame(Bitmap.createScaledBitmap(image,78,104,true))
                     image.recycle()
                     if (output!=null && touch==vm.touchVersion) {
                         vm.analysis(output)
-                        beautyFrame=output.preview
+                        effectFrame=output.preview
                     }
                 }
-                delay(if(beauty) 48L else if(vm.recording) 155L else 83L)
+                delay(if(beauty || bokeh) 42L else if(vm.recording) 155L else 83L)
             }
         } finally { tracker.close() }
     }
@@ -113,7 +116,7 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
                 }
             }
         }, update={ it.setLayerPaint(paint) })
-        if (panel=="Beauty" && !compare && s.beautyOn) beautyFrame?.let { frame ->
+        if (!compare && ((panel=="Beauty" && s.beautyOn) || (showBokeh && !vm.busy))) effectFrame?.let { frame ->
             Image(frame.asImageBitmap(),null,actual,contentScale=ContentScale.FillBounds,
                 colorFilter=ColorFilter.colorMatrix(ColorMatrix(filter.matrix(amount))))
         }

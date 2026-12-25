@@ -25,6 +25,7 @@ fun SettingsSheet(s: CameraSettings, edit: ((CameraSettings) -> CameraSettings) 
                 Toggle("RAW-assisted HDR · 1×",s.rawHdr) { v -> edit { it.copy(rawHdr=v) } }
                 Toggle("Save a RAW copy (DNG)",s.raw) { v -> edit { it.copy(raw=v) } }
                 androidx.compose.material3.Text(when {
+                    info.photoSpec?.maxMode==true -> "RAW paused at this resolution"
                     info.rawActive && s.raw && s.rawHdr -> "DNG original and RAW highlight detail at 1×"
                     info.rawActive && s.raw -> "One full sensor DNG per capture"
                     info.rawActive && s.rawHdr -> "Extra RAW detail for bright areas at 1×. Slower capture."
@@ -65,15 +66,22 @@ fun SettingsSheet(s: CameraSettings, edit: ((CameraSettings) -> CameraSettings) 
             Toggle("OIS Priority", s.oisPriority) { v -> edit { it.copy(oisPriority = v) } }
 
             SectionTitle("Portrait & Beauty")
+            Toggle("Portrait background blur",s.portraitBlur) { v -> edit { it.copy(portraitBlur=v) } }
+            Toggle("Gradual blur with depth",s.portraitDepth) { v -> edit { it.copy(portraitDepth=v) } }
+            Toggle("Live portrait preview",s.portraitPreview) { v -> edit { it.copy(portraitPreview=v) } }
             Choice("Blur style", BlurStyle.entries, s.blurStyle, { it.label }) { v -> edit { it.copy(blurStyle = v) } }
-            SettingSlider("Aperture", s.aperture, 1.4f..8f, { String.format(Locale.US, "f/%.1f", it) }) { v ->
+            SettingSlider("Aperture", s.aperture, 1.4f..16f, { String.format(Locale.US, "f/%.1f", it) }) { v ->
                 edit { it.copy(aperture = v) }
             }
             SettingSlider("Edge feathering", s.feather.toFloat(), 0f..100f) { v -> edit { it.copy(feather = v.roundToInt()) } }
             BeautyControls(s, edit)
 
             SectionTitle("Performance & UI")
-            Choice("Processing quality", Quality.entries, s.quality, { it.label }) { v -> edit { it.copy(quality = v) } }
+            when {
+                info.photoSpec?.large==true -> androidx.compose.material3.Text("Full original JPEG · edited copies up to 4096 px")
+                info.manualSize -> androidx.compose.material3.Text("Processing at ${info.photoSpec?.mp} MP before cropping")
+                else -> Choice("Processing quality · Auto MP", Quality.entries, s.quality, { it.label }) { v -> edit { it.copy(quality = v) } }
+            }
             Choice("Grid", GridMode.entries, s.grid, { it.label }) { v -> edit { it.copy(grid = v) } }
             Choice("Save format", SaveFormat.entries, s.format, { it.label }) { v -> edit { it.copy(format = v) } }
             Toggle("Histogram", s.histogram) { v -> edit { it.copy(histogram = v) } }

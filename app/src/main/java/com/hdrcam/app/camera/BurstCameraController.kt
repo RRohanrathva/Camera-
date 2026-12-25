@@ -9,6 +9,7 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.net.Uri
@@ -39,6 +40,10 @@ data class CameraInfo(
     val afRegions:Boolean=false, val focusable:Boolean=false, val aeLock:Boolean=false,
     val rawSupported:Boolean=false, val rawActive:Boolean=false,
     val torchAvailable:Boolean=false,
+    val cameraId:String="",
+    val photos:PhotoCatalog?=null,
+    val photoSpec:PhotoSpec?=null,
+    val manualSize:Boolean=false,
     val videoOptions:List<VideoSpec> = emptyList(),
     val videoSpec:VideoSpec=VideoSpec(),
     val videoFilters:Boolean=false,
@@ -72,6 +77,7 @@ class BurstCameraController(private val context: Context) {
     private var freeze=false
     private var afMode=CaptureRequest.CONTROL_AF_MODE_OFF
     var onOriginal:(Uri)->Unit={}
+    var onNightProgress:(Int,Int)->Unit={_,_->}
     var onAf: (Boolean)->Unit={}
     var scene=Scene.GENERAL
     var shadows=.0f
@@ -111,9 +117,32 @@ class BurstCameraController(private val context: Context) {
         }.minByOrNull(::focal)?.takeIf { focal(it) < focal(main) * 0.8f }
     }
 
+    private fun photoCatalog(map:StreamConfigurationMap):PhotoCatalog {
+        val sizes=mutableListOf<PhotoSpec>()
+        fun collect(source:StreamConfigurationMap, maximum:Boolean) {
+            source.getOutputSizes(ImageFormat.JPEG)?.forEach {
+                sizes.add(PhotoSpec(it.width,it.height,maximum))
+            }
+            runCatching { source.getHighResolutionOutputSizes(ImageFormat.JPEG) }.getOrNull()?.forEach {
+                sizes.add(PhotoSpec(it.width,it.height,maximum,slow=true))
+            }
+        }
+        collect(map,false)
+        if(chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR)==true &&
+            CaptureRequest.SENSOR_PIXEL_MODE in chars.availableCaptureRequestKeys) {
+            runCatching {
+                chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+                    ?.let { collect(it,true) }
+            }
+        }
+        return PhotoCatalog(sizes)
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun open(texture: SurfaceTexture, useFront: Boolean, requestedZoom: Float, video: Boolean, raw: Boolean = false,
-                     preferredVideo:VideoSpec=VideoSpec(), gpu:Boolean=true) {
+                     preferredVideo:VideoSpec=VideoSpec(), gpu:Boolean=true,
+                     preferredPhotos:Map<String,String> = emptyMap()) {
         close()
         clippedFraction=.02f
         shadows=0f
@@ -139,9 +168,12 @@ class BurstCameraController(private val context: Context) {
         val profiles=if(video) VideoProfiles.options(chars,map) else emptyMap()
         val selected=VideoSpec.choose(profiles.keys.toList(),preferredVideo)
         targetFps=profiles[selected]
-        fun is43(s: Size) = abs(s.width * 3 - s.height * 4) < s.height / 20
+        val photos=if(video) null else photoCatalog(map)
+        val manual=photos?.find(preferredPhotos[id])
+        val jpegSize=manual ?: photos?.auto
+        val previewAspect=if(jpegSize==null || jpegSize.standard) 4f/3f else jpegSize.width.toFloat()/jpegSize.height
         val previews=map.getOutputSizes(SurfaceTexture::class.java)
-        val previewSize = previews.filter { (if(video) abs(it.width*9-it.height*16)<20 else is43(it)) && it.width<=if(video && selected.fps>30) 1280 else 1920 }
+        val previewSize = previews.filter { (if(video) abs(it.width*9-it.height*16)<20 else abs(it.width.toFloat()/it.height-previewAspect)<1f/60f) && it.width<=if(video && selected.fps>30) 1280 else 1920 }
             .maxByOrNull { it.width } ?: previews.minBy { abs(it.width-1280) }
         texture.setDefaultBufferSize(previewSize.width,previewSize.height)
         val af=chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
@@ -156,11 +188,11 @@ class BurstCameraController(private val context: Context) {
             map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width*it.height } else null
         val lower=if(logicalWide) mainRange!!.lower else if (wide!=null) .6f else 1f
         val upper=mainRange?.upper ?: 1f
-        val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)
-        val jpegSize = jpegSizes.filter { is43(it) && it.width * it.height <= 13_000_000 }
-            .maxByOrNull { it.width * it.height } ?: jpegSizes.maxByOrNull { it.width * it.height }!!
+        // The RAW stream belongs to default sensor mode, and cannot share a maximum-mode still.
+        val useRaw=raw && rawSize!=null && jpegSize?.maxMode!=true
 
         info = CameraInfo(
+            cameraId=id, photos=photos, photoSpec=jpegSize, manualSize=manual!=null,
             videoOptions=profiles.keys.toList().ifEmpty { listOf(selected) }, videoSpec=selected,
             torchAvailable=chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true,
             videoFilters=video && gpu,
@@ -172,7 +204,7 @@ class BurstCameraController(private val context: Context) {
             afRegions=(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0)>0,
             focusable=afMode!=CaptureRequest.CONTROL_AF_MODE_OFF && (chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f)>0,
             aeLock=chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE)==true,
-            rawSupported=rawSize!=null, rawActive=raw && rawSize!=null,
+            rawSupported=rawSize!=null, rawActive=useRaw,
             oisAvailable = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
                 ?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true,
             evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0),
@@ -211,17 +243,25 @@ class BurstCameraController(private val context: Context) {
             recordTarget=target
             surfaces+=target
         } else {
-            jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 8)
+            checkNotNull(jpegSize)
+            jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG,
+                if(jpegSize.serial) 2 else 8)
             surfaces += jpeg!!.surface
-            if (raw && rawSize!=null) {
+            if (useRaw) {
                 rawReader=ImageReader.newInstance(rawSize.width,rawSize.height, ImageFormat.RAW_SENSOR,2)
                 surfaces += rawReader!!.surface
             }
         }
 
+        val outputs=surfaces.map { target ->
+            OutputConfiguration(target).apply {
+                if(jpegSize?.maxMode==true && target===jpeg?.surface)
+                    addSensorPixelModeUsed(CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+            }
+        }
         session = suspendCancellableCoroutine { c ->
             camera.createCaptureSession(SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, executor,
+                SessionConfiguration.SESSION_REGULAR, outputs, executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) { if(c.isActive) c.resume(s) else s.close() }
                     override fun onConfigureFailed(s: CameraCaptureSession) {
@@ -257,7 +297,11 @@ class BurstCameraController(private val context: Context) {
         if(info.evStep>0) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,info.evRange.clamp(ev))
         b.set(CaptureRequest.CONTROL_AF_REGIONS,null)
         b.set(CaptureRequest.CONTROL_AE_REGIONS,null)
-        tapRegion?.let { setRegions(b,it) }
+        tapRegion?.let {
+            val maximum=info.photoSpec?.maxMode==true &&
+                b.get(CaptureRequest.SENSOR_PIXEL_MODE)==CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            setRegions(b,if(maximum) mapRegion(it,true) else it)
+        }
         pro?.let { p ->
             b.set(CaptureRequest.CONTROL_AWB_MODE, p.wb)
             if (p.focus >= 0) {
@@ -272,6 +316,18 @@ class BurstCameraController(private val context: Context) {
                     if (p.shutterNs > 0) p.shutterNs else lastResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 10_000_000L)
             }
         }
+    }
+
+    // The preview and compensation settling use the regular sensor coordinate space.
+    private fun mapRegion(region:MeteringRectangle, toMaximum:Boolean):MeteringRectangle {
+        if(info.photoSpec?.maxMode!=true) return region
+        fun android.graphics.Rect.area()=SensorArea(left,top,right,bottom)
+        val normal=chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.area() ?: return region
+        val maximum=chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.area()
+            ?: return region
+        val box=region.rect.area()
+        val r=if(toMaximum) normal.project(box,maximum) else maximum.project(box,normal)
+        return MeteringRectangle(r.left,r.top,r.right-r.left,r.bottom-r.top,region.meteringWeight)
     }
 
     private fun setRegions(b: CaptureRequest.Builder, r: MeteringRectangle) {
@@ -358,13 +414,16 @@ class BurstCameraController(private val context: Context) {
         val camera = checkNotNull(device) { "Camera not ready" }
         val s = checkNotNull(session) { "Camera not ready" }
         val reader = checkNotNull(jpeg) { "Still capture unavailable" }
-        val autoFlash=settings.flash==FlashMode.AUTO &&
+        val spec=checkNotNull(info.photoSpec)
+        val night=mode==CaptureMode.NIGHT
+        val autoFlash=!night && settings.flash==FlashMode.AUTO &&
             (lastResult?.get(CaptureResult.CONTROL_AE_STATE)==CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
              ((lastResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0)>800 && shadows>.35f))
         val useFlash = (settings.flash==FlashMode.ON || autoFlash) &&
             pro?.let { it.iso>0 || it.shutterNs>0 }!=true && chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true
         val sceneAtTap=if(settings.sceneDetection) scene else Scene.GENERAL
         val motionAtTap=moving
+        val people=scene==Scene.PORTRAIT || scene==Scene.GROUP
         val previewClip=clippedFraction
         val previewShadows=shadows
         val previewSensor=lastResult?.reading()
@@ -397,9 +456,12 @@ class BurstCameraController(private val context: Context) {
             }
             val distance=lastResult?.get(CaptureResult.LENS_FOCUS_DISTANCE)
             var highlightRegion:MeteringRectangle?=null
+            var matchedNight:NightExposure?=null
             fun request(index:Int,stops:Float,base:SensorReading?=null,compensate:Boolean=false): CaptureRequest =
                 camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(reader.surface)
+                    if(spec.maxMode)
+                        set(CaptureRequest.SENSOR_PIXEL_MODE,CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
                     applyCommon(this)
                     if (raw!=null && ((index==0 && settings.raw) || (stops<0f && guide!=null))) addTarget(raw.surface)
                     setTag(index)
@@ -418,7 +480,17 @@ class BurstCameraController(private val context: Context) {
                         if(info.aeLock) set(CaptureRequest.CONTROL_AE_LOCK,false)
                         bracket(this,stops,base,compensate)
                         if(stops<0f && get(CaptureRequest.CONTROL_AE_MODE)!=CaptureRequest.CONTROL_AE_MODE_OFF)
-                            highlightRegion?.let { set(CaptureRequest.CONTROL_AE_REGIONS,arrayOf(it)) }
+                            highlightRegion?.let { set(CaptureRequest.CONTROL_AE_REGIONS,arrayOf(mapRegion(it,true))) }
+                    } else if(night && index>0 && matchedNight!=null) {
+                        val exposure=checkNotNull(matchedNight)
+                        if(info.aeLock) set(CaptureRequest.CONTROL_AE_LOCK,false)
+                        set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF)
+                        set(CaptureRequest.SENSOR_EXPOSURE_TIME,exposure.nanos)
+                        set(CaptureRequest.SENSOR_SENSITIVITY,exposure.iso)
+                        val range=lens.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE)
+                        if(range!=null && base!=null && range.contains(base.boost) &&
+                            lens.availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST))
+                            set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST,base.boost)
                     } else if(multiple && info.aeLock) set(CaptureRequest.CONTROL_AE_LOCK,true)
                 }.build()
             raw?.setOnImageAvailableListener({ r ->
@@ -429,7 +501,7 @@ class BurstCameraController(private val context: Context) {
                 }
             },guide?.handler ?: handler)
             // A vendor rejecting the bracket must not discard the original.
-            val bytes=withTimeout(12_000) { firstJpeg(s,reader,request(0,0f),result) }
+            val bytes=withTimeout(if(spec.serial) 24_000L else 12_000L) { firstJpeg(s,reader,request(0,0f),result) }
             val (uri,base)=withContext(Dispatchers.IO+NonCancellable) { ShotStore.first(context,bytes) }
             onOriginal(uri)
             val generation=withContext(Dispatchers.IO) { MediaSaver.generation(context,uri) ?: -1L }
@@ -437,16 +509,26 @@ class BurstCameraController(private val context: Context) {
             val dir=checkNotNull(base.parentFile)
             guide?.dir=dir
             val reference=withTimeoutOrNull(500) { result.await() }?.reading()
-            val sample=if(mayBracket) withContext(Dispatchers.Default) { meter(bytes) } else null
+            val sample=if(mayBracket || night) withContext(Dispatchers.Default) { meter(bytes) } else null
             val clipped=sample?.bright ?: previewClip
             val dark=sample?.dark ?: previewShadows
             val resolved=if(auto) settings.copy(hdr=ExposureMeter.autoLevel(clipped,dark,sceneAtTap,
                 settings.underExposure!=UnderExposure.AUTO)) else settings
             val plan=when {
                 useFlash || mode==CaptureMode.PRO -> listOf(0f)
-                mode==CaptureMode.NIGHT -> List(6) { 0f }
+                night -> NightPlan.exposures(settings.nightProfile,dark,clipped,
+                    reference?.iso ?: previewSensor?.iso ?: 100,motionAtTap,people,settings.nightLights)
                 else -> ShotPlan.exposures(resolved,clipped,dark,motionAtTap,sceneAtTap,
                     reference?.iso ?: previewSensor?.iso ?: 100)
+            }
+            if(night && plan.size>1) {
+                onNightProgress(1,plan.size)
+                val range=lens.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                if(reference!=null && range!=null && lens.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)==true) {
+                    matchedNight=NightPlan.matched(reference,settings.nightProfile,motionAtTap,people,
+                        range.lower,range.upper,info.isoRange.lower,info.isoRange.upper)
+                }
             }
             val stops=mutableListOf(0f)
             var measuredShort:Float?=null
@@ -455,7 +537,7 @@ class BurstCameraController(private val context: Context) {
             var shortCount=0
             if(plan.size>1 && dir.usableSpace>96L*1024*1024) {
                 try {
-                    val ok=withTimeoutOrNull(7_000L+1600L*plan.size) {
+                    val ok=withTimeoutOrNull(7_000L+(if(spec.serial) 5000L else 1600L)*plan.size) {
                         val baseSensor=reference ?: previewSensor
                         val probeIndex=plan.indexOfFirst { it<0f }
                         val pending=plan.indices.drop(1).toMutableList()
@@ -470,6 +552,7 @@ class BurstCameraController(private val context: Context) {
                             val requests=indices.map { i -> request(i,requested.getValue(i),baseSensor,compensate) }
                             extras(s,reader,requests,previousCompensation) { image,stamp,r,metadata ->
                                 received++
+                                if(night) onNightProgress(received+1,plan.size)
                                 val index=r.tag as Int
                                 val wanted=requested.getValue(index)
                                 val measured=metadata?.reading()?.relativeTo(reference)
@@ -486,7 +569,7 @@ class BurstCameraController(private val context: Context) {
                                     compensate=manual && info.evStep>0f && info.evRange.lower<ev &&
                                         (group==null || (measured==null && sample!=null && sample.white>.01f &&
                                             (probe?.white ?: 0f)>sample.white*.93f))
-                                    if((!manual || compensate) && settings.underExposure==UnderExposure.AUTO &&
+                                    if(!night && (!manual || compensate) && settings.underExposure==UnderExposure.AUTO &&
                                         !motionAtTap && resolved.hdr in listOf(HdrMode.EXTREME,HdrMode.HIGH)) {
                                         highlightRegion=probe?.hotspot?.let { brightRegion(it) }
                                     }
@@ -503,7 +586,17 @@ class BurstCameraController(private val context: Context) {
                                 }
                             }
                         }
-                        // Capture the first short JPEG immediately after the reference, even with AI enabled.
+                        // Acquire normal Night frames first. Rejection of optional lamp
+                        // exposures must never discard the denoising stack.
+                        if(night) {
+                            val normal=pending.filter { plan[it]==0f }
+                            pending.removeAll(normal.toSet())
+                            collect(normal.take(2))
+                            // A phone can silently ignore manual exposure or post-RAW boost.
+                            // Fall back to a locked reference stream for the remaining frames.
+                            if(files.size==1) matchedNight=null
+                            collect(normal.drop(2))
+                        }
                         if(probeIndex>0) {
                             pending.remove(probeIndex)
                             collect(listOf(probeIndex))
@@ -519,7 +612,8 @@ class BurstCameraController(private val context: Context) {
             if(received<plan.size-1) onError("Original saved • partial burst")
             else if(plan.any { it<0f } && stops.none { it<0f })
                 onError("Original saved • camera did not lower exposure")
-            val shots=CaptureOutput(uri,files,stops.toFloatArray(),interrupted,generation,resolved,measuredShort)
+            val processing=spec.processing(resolved,info.manualSize)
+            val shots=CaptureOutput(uri,files,stops.toFloatArray(),interrupted,generation,processing,measuredShort)
             guide?.finish(shortCount)
             if (raw!=null && settings.raw) {
                 val saved=try { withTimeoutOrNull(4000) {
@@ -690,7 +784,8 @@ class BurstCameraController(private val context: Context) {
      * group after a missing frame or write failure. */
     private suspend fun extras(s:CameraCaptureSession,reader:ImageReader,requests:List<CaptureRequest>,previousCompensation:Int,
                                save:suspend (ByteArray,Long,CaptureRequest,TotalCaptureResult?)->Unit) {
-        val channel=kotlinx.coroutines.channels.Channel<Pair<Long,ByteArray>>(4)
+        val limit=if(info.photoSpec?.serial==true) 1 else 3
+        val channel=kotlinx.coroutines.channels.Channel<Pair<Long,ByteArray>>(limit+1)
         val stamps=requests.associate { it.tag to CompletableDeferred<TotalCaptureResult>() }
         reader.setOnImageAvailableListener({ r ->
             try {
@@ -717,7 +812,7 @@ class BurstCameraController(private val context: Context) {
             fun ae(r:CaptureRequest):Int? =
                 if(r.get(CaptureRequest.CONTROL_AE_MODE)==CaptureRequest.CONTROL_AE_MODE_OFF) null
                 else r.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0
-            fun region(r:CaptureRequest)=r.get(CaptureRequest.CONTROL_AE_REGIONS)?.firstOrNull()
+            fun region(r:CaptureRequest)=r.get(CaptureRequest.CONTROL_AE_REGIONS)?.firstOrNull()?.let { mapRegion(it,false) }
             var lastRegion=tapRegion
             var cursor=0
             var lastCompensation=previousCompensation
@@ -725,7 +820,7 @@ class BurstCameraController(private val context: Context) {
                 val start=cursor
                 val target=ae(requests[start])
                 val area=region(requests[start])
-                do { cursor++ } while(cursor<requests.size && cursor-start<3 &&
+                do { cursor++ } while(cursor<requests.size && cursor-start<limit &&
                     ae(requests[cursor])==target && region(requests[cursor])==area)
                 val group=requests.subList(start,cursor)
                 if(target!=null && (target!=lastCompensation || lastRegion!=area)) {

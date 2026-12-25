@@ -14,12 +14,14 @@ data class FocusTarget(val x:Float,val y:Float,val width:Float,val height:Float,
                        val type:String, val faces:List<FaceBox> = emptyList())
 data class FaceBox(val x:Float,val y:Float,val width:Float,val height:Float)
 data class Analysis(val histogram:IntArray,val clipped:Float,val shadows:Float,val moving:Boolean,
-                    val target:FocusTarget?,val preview:Bitmap?, val scene:Scene)
+                    val target:FocusTarget?,val preview:Bitmap?, val scene:Scene,val hasPortrait:Boolean=false)
 
 /** Used on one background thread at a time. No preview images are stored on disk. */
 class PreviewTracker(private val context:Context):AutoCloseable {
     private var model:FacePoints?=null
     private var unavailable=false
+    private var segmenter:SceneModels.Session?=null
+    private var previewUnavailable=false
     private var last:FaceBox?=null
     private var previous:IntArray?=null
     private var missed=0
@@ -58,7 +60,7 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         }
     }
 
-    fun analyze(bitmap:Bitmap, s:CameraSettings, zoom:Float, beautyPreview:Boolean):Analysis {
+    fun analyze(bitmap:Bitmap, s:CameraSettings, zoom:Float, beautyPreview:Boolean, portrait:Boolean=false):Analysis {
         val w=bitmap.width
         val h=bitmap.height
         val pixels=IntArray(w*h)
@@ -135,22 +137,60 @@ class PreviewTracker(private val context:Context):AutoCloseable {
             missed++
             if (missed>if(selected) 8 else 3) select(null)
         } else missed=0
-        val edited = if(beautyPreview && faces.isNotEmpty() && s.beautyOn && s.density>0) runCatching {
-            check(OpenCVLoader.initLocal())
-            val rgba=Mat()
-            Utils.bitmapToMat(bitmap,rgba)
-            Imgproc.cvtColor(rgba,rgba,Imgproc.COLOR_RGBA2RGB)
-            try {
-                BeautyEngine.applyFaces(rgba,s.beauty,s.density/100.0,faces)
-                ImageOps.toBitmap(rgba)
-            } finally { rgba.release() }
-        }.getOrNull() else null
         val motion=changes>gray.size*.055 || tiles.any { it>gray.size/48*.24 }
+        val beauty=beautyPreview && faces.isNotEmpty() && s.beautyOn && s.density>0
+        val bokeh=portrait && !motion && !previewUnavailable && s.portraitBlur &&
+            s.portraitPreview && s.aperture<16f
+        var hasPortrait=false
+        val edited = if(beauty || bokeh) runCatching {
+            check(OpenCVLoader.initLocal())
+            val rgb=Mat()
+            Utils.bitmapToMat(bitmap,rgb)
+            Imgproc.cvtColor(rgb,rgb,Imgproc.COLOR_RGBA2RGB)
+            var mask:Mat?=null
+            try {
+                if(bokeh) {
+                    try {
+                        mask=(segmenter ?: SceneModels.Session(context,false).also { segmenter=it }).infer(rgb)
+                        hasPortrait=PortraitBokehEngine.apply(rgb,mask,null,s.blurStyle,s.aperture,true)==
+                            PortraitBokehEngine.Result.MASK
+                    } catch(e:Exception) {
+                        previewUnavailable=true
+                        android.util.Log.w("Portrait","Preview unavailable",e)
+                    }
+                }
+                if(beauty) BeautyEngine.applyFaces(rgb,s.beauty,s.density/100.0,faces)
+                when {
+                    beauty -> ImageOps.toBitmap(rgb)
+                    hasPortrait && mask!=null -> backgroundOverlay(rgb,mask)
+                    else -> null
+                }
+            } finally { mask?.release(); rgb.release() }
+        }.getOrNull() else null
         val scene=Scene.detect(faces.size,motion,clipped.toFloat()/gray.size,dark.toFloat()/gray.size,
             green.toFloat()/gray.size,sky.toFloat()/gray.size)
         return Analysis(hist,clipped.toFloat()/gray.size,dark.toFloat()/gray.size,
-            motion,target,edited,scene)
+            motion,target,edited,scene,hasPortrait)
     }
 
-    override fun close() { model?.close(); model=null; previous=null }
+    // Leave the high-resolution live view visible through the foreground.
+    private fun backgroundOverlay(rgb:Mat,mask:Mat):Bitmap {
+        val alpha=ImageOps.resize(mask,rgb.size())
+        val rgba=Mat()
+        try {
+            alpha.convertTo(alpha,org.opencv.core.CvType.CV_8U,-510.0,255.0)
+            Imgproc.cvtColor(rgb,rgba,Imgproc.COLOR_RGB2RGBA)
+            org.opencv.core.Core.insertChannel(alpha,rgba,3)
+            val bmp=Bitmap.createBitmap(rgb.cols(),rgb.rows(),Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(rgba,bmp,true)
+            return bmp
+        } finally { alpha.release(); rgba.release() }
+    }
+    override fun close() {
+        model?.close()
+        segmenter?.close()
+        model=null
+        segmenter=null
+        previous=null
+    }
 }

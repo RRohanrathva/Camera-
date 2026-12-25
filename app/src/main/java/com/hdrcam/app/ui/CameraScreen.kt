@@ -82,6 +82,8 @@ fun CameraScreen(vm:CameraViewModel) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.resume() }
     LaunchedEffect(vm.message) { if(vm.message!=null) { delay(3500); vm.message=null } }
     BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+        val compactBar=maxWidth<340.dp
+        val menuMaxHeight=(maxHeight-216.dp).coerceAtLeast(128.dp)
         val screen=(maxWidth/maxHeight).coerceIn(.3f,1f)
         SideEffect { vm.screenRatio=screen }
         val ratio=if(video) 9f/16f else s.ratio.portrait(screen)
@@ -111,7 +113,10 @@ fun CameraScreen(vm:CameraViewModel) {
                     ToolButton("Beauty",s.beautyOn,Modifier.align(Alignment.BottomEnd),
                         { toggle("Beauty") }) { Icon(Icons.Default.AutoFixHigh,null) }
                 }
-                ZoomPills(vm)
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    ModeTool(vm,s,panel,::toggle)
+                    ZoomPills(vm)
+                }
             }
         }
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
@@ -123,20 +128,29 @@ fun CameraScreen(vm:CameraViewModel) {
                 } else {
                 IconButton(onClick={ toggle("Flash") }) {
                     Icon(when(s.flash) {
-                        FlashMode.AUTO -> Icons.Default.FlashAuto
+                        FlashMode.AUTO -> if(vm.mode==CaptureMode.NIGHT) Icons.Default.FlashOff else Icons.Default.FlashAuto
                         FlashMode.ON -> Icons.Default.FlashOn
                         FlashMode.OFF -> Icons.Default.FlashOff
-                    },"Flash",tint=if(s.flash==FlashMode.OFF || video) Color.White else Accent)
+                    },"Flash",tint=if(s.flash==FlashMode.OFF || video || (vm.mode==CaptureMode.NIGHT && s.flash==FlashMode.AUTO)) Color.White else Accent)
                 }
-                val allowsHdr=vm.mode==CaptureMode.PHOTO || vm.mode==CaptureMode.PORTRAIT
-                Column(Modifier.width(60.dp).height(50.dp).pointerInput(allowsHdr) {
-                    detectTapGestures(onTap={ if(allowsHdr) toggle("HDR") },
-                        onLongPress={ if(allowsHdr) { dismiss(); settings=true } })
-                },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    Text("HDR",fontSize=16.sp,color=if(allowsHdr) Color.White else Color.Gray)
-                    Text(if(allowsHdr) s.hdr.label else "—",fontSize=11.sp,lineHeight=13.sp,
-                        color=if(s.hdr==HdrMode.OFF || !allowsHdr) Color.Gray else Accent)
+                if(vm.mode==CaptureMode.NIGHT) {
+                    Column(Modifier.width(if(compactBar) 60.dp else 68.dp).height(50.dp).clickable(enabled=!vm.busy) { toggle("Night") },
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                        Icon(Icons.Default.NightsStay,"Night settings",Modifier.size(20.dp),tint=Color(0xffffd689))
+                        Text(s.nightProfile.label,fontSize=if(compactBar) 10.sp else 11.sp,maxLines=1,lineHeight=14.sp,color=Color(0xffffd689))
+                    }
+                } else {
+                    val allowsHdr=vm.mode==CaptureMode.PHOTO || vm.mode==CaptureMode.PORTRAIT
+                    Column(Modifier.width(60.dp).height(50.dp).pointerInput(allowsHdr) {
+                        detectTapGestures(onTap={ if(allowsHdr) toggle("HDR") },
+                            onLongPress={ if(allowsHdr) { dismiss(); settings=true } })
+                    },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                        Text("HDR",fontSize=16.sp,color=if(allowsHdr) Color.White else Color.Gray)
+                        Text(if(allowsHdr) s.hdr.label else "—",fontSize=11.sp,lineHeight=13.sp,
+                            color=if(s.hdr==HdrMode.OFF || !allowsHdr) Color.Gray else Accent)
+                    }
                 }
+                MegapixelButton(vm,panel=="Megapixels") { toggle("Megapixels") }
                 Box(Modifier.size(44.dp).clip(CircleShape)
                     .background(if(s.ai && !video) Accent else Color.Transparent)
                     .clickable { toggle("AI") },contentAlignment=Alignment.Center) {
@@ -152,13 +166,20 @@ fun CameraScreen(vm:CameraViewModel) {
                     Icon(Icons.Default.Settings,"Settings")
                 }
             }
-            AnimatedContent(panel.takeIf { it in listOf("Flash","Ratio","HDR","AI","Resolution","FPS") }.orEmpty(),
+            AnimatedContent(panel.takeIf { it in listOf("Flash","Ratio","HDR","Megapixels","AI","Resolution","FPS","Portrait","Night") }.orEmpty(),
                 transitionSpec={ (fadeIn(tween(140))+expandVertically(expandFrom=Alignment.Top)) togetherWith
                     (fadeOut(tween(100))+shrinkVertically(shrinkTowards=Alignment.Top)) },
                 label="Quick menu") { active ->
                 if(active.isEmpty()) Spacer(Modifier.height(0.dp)) else
-                Column(Modifier.fillMaxWidth().background(Color(0xF01C2023)).padding(16.dp)) {
+                Column(Modifier.fillMaxWidth().heightIn(max=menuMaxHeight)
+                    .background(Color(0xF01C2023)).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     when(active) {
+                        "Portrait" -> PortraitPanel(vm,s)
+                        "Night" -> NightPanel(vm,s)
+                        "Megapixels" -> MegapixelPanel(vm,s,ratio) { spec ->
+                            dismiss()
+                            vm.configurePhoto(spec)
+                        }
                         "Resolution" -> {
                             val spec=vm.info.videoSpec
                             Choice("Video resolution",vm.info.videoOptions.map { it.height }.distinct(),
@@ -182,7 +203,8 @@ fun CameraScreen(vm:CameraViewModel) {
                                 vm.edit { it.copy(ai=true,aiStrength=v.roundToInt()) }
                             }
                         }
-                        "Flash" -> Choice("Flash",FlashMode.entries,s.flash,{it.label}) { value ->
+                        "Flash" -> Choice("Flash",if(vm.mode==CaptureMode.NIGHT) listOf(FlashMode.OFF,FlashMode.ON) else FlashMode.entries,
+                            if(vm.mode==CaptureMode.NIGHT && s.flash==FlashMode.AUTO) FlashMode.OFF else s.flash,{it.label}) { value ->
                             vm.edit { it.copy(flash=value) }; panel=""
                         }
                         "Ratio" -> Choice("Photo ratio",FrameRatio.entries,s.ratio,{it.label}) { value ->
