@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+apk=$1
+package=$2
+export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+# Run only on a fresh disposable hosted runner.
+test "${GITHUB_ACTIONS:-}" = true
+sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -u):$(id -g)" /dev/kvm
+img="system-images;android-35;google_apis;x86_64"
+sdkmanager --install 'emulator' 'platform-tools' "$img" > /tmp/android-install.log 2>&1 || { tail -c 1200 /tmp/android-install.log; exit 1; }
+echo no | avdmanager create avd --force --name camera --package "$img" --device pixel_6 >/dev/null
+adb start-server
+emulator @camera -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back emulated -camera-front emulated -cores 2 -memory 3072 > /tmp/emulator.log 2>&1 &
+finish() {
+  rc=$?
+  trap - EXIT
+  if ((rc)); then
+    tail -25 /tmp/emulator.log
+    timeout 10 adb logcat -b crash -d | tail -130
+    timeout 10 adb logcat -d | grep -E -i 'CameraService|CameraDevice|AndroidRuntime|hdrcam|mediapipe|UnsatisfiedLink|NoClassDef|FATAL EXCEPTION|Abort message|Fatal signal|libc *:|Exception in|Finder *:|PreviewTracker' | tail -110
+  fi
+  timeout 5 adb emu kill || true
+  exit "$rc"
+}
+trap finish EXIT
+timeout 250 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done'
+adb shell input keyevent 82
+adb shell getprop ro.product.cpu.abilist
+adb shell wm size 1080x2340
+adb shell wm density 440
+adb install "$apk"
+adb logcat -c
+start() { adb shell am start -W -n "$package/com.hdrcam.app.MainActivity"; }
+start
+sleep 4
+adb shell uiautomator dump /sdcard/window.xml
+adb exec-out cat /sdcard/window.xml >/tmp/dialog.xml
+read -r x y < <(python3 - <<'PY'
+from xml.etree import ElementTree as ET
+import re
+for node in ET.parse('/tmp/dialog.xml').iter('node'):
+ if node.get('resource-id','').endswith(('permission_allow_foreground_only_button','permission_allow_button')):
+  l,t,r,b=map(int,re.findall('[0-9]+',node.get('bounds')))
+  print((l+r)//2,(t+b)//2)
+  break
+else:
+ raise SystemExit("No runtime camera permission prompt")
+PY
+)
+echo "Granting CAMERA permission using the system dialog"
+adb shell input tap "$x" "$y"
+check_camera() {
+  sleep 12
+  adb shell pidof "$package"
+  adb shell dumpsys activity activities > /tmp/activities
+  grep -E "(topResumedActivity|mResumedActivity).* $package/" /tmp/activities
+  adb shell dumpsys media.camera >/tmp/camera
+  grep -E -i 'active camera clients|client package|client name|camera device.*open|com.hdrcam' /tmp/camera | head -25 || true
+  adb logcat -b crash -d >/tmp/crashes
+  if grep -F "$package" /tmp/crashes; then exit 1; fi
+}
+check_camera
+adb shell am force-stop "$package"
+start
+check_camera
