@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+app/build/
+
+.kotlin/
+*.keystore
+*.jks
+*.apk
+*.aab
+app/src/main/assets/face_landmarker.task
+app/src/main/assets/selfie.tflite
+app/src/main/assets/depth.tflite
