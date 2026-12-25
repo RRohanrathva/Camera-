@@ -12,8 +12,8 @@ android {
         applicationId = "com.hdrcam.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 7
-        versionName = "3.4"
+        versionCode = 8
+        versionName = "3.4.1"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {

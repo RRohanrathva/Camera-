@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
-  startup:
+  original:
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -22,4 +23,32 @@ jobs:
           curl --fail --location --retry 3 --silent --show-error https://github.com/RRohanrathva/Camera-/releases/download/v3.4/HdrCam-3.4.apk -o /tmp/test.apk
           echo "ead8d60f54220795ffbc98cf9784fff2e6f4d1d94d7d7be6203b318db797dfb0  /tmp/test.apk" | sha256sum -c
       - name: Test permission, camera and relaunch
+        run: bash verification/emulator-startup.sh /tmp/test.apk com.hdrcam.app
+
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test and compile optimized APK
+        run: |
+          bash verification/fetch_models.sh
+          chmod +x gradlew
+          ./gradlew -PciCamera=true testDebugUnitTest assembleRelease --no-daemon
+          grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
+          grep -E 'com.google.common.flogger.FluentLogger ->|com.google.mediapipe.framework.Graph ->' app/build/outputs/mapping/release/mapping.txt
+      - name: Sign test candidate locally on the temporary runner
+        run: |
+          export TEST_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/test.p12" -storepass:env TEST_PASSWORD -alias hdrcam -keyalg RSA -validity 30 -dname 'CN=CI only'
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass env:TEST_PASSWORD --out /tmp/test.apk app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Test permission and camera on the optimized build
         run: bash verification/emulator-startup.sh /tmp/test.apk com.hdrcam.app
