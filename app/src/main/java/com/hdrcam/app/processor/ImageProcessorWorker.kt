@@ -20,6 +20,8 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
     private var recoveredHighlights=false
     private var status=""
     private var nightMerged=1
+    // Stored per shot so switching cameras or changing MP cannot resize queued photos.
+    private val resizeSide by lazy { inputData.getInt("resizeSide",0) }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.Default) {
         val uri = Uri.parse(inputData.getString(KEY_URI) ?: return@withContext Result.success())
@@ -72,12 +74,13 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
 
     /** Rank downscaled samples to avoid decoding every full image twice. */
     private suspend fun stack(group:List<File>,s:CameraSettings, label:String,strict:Boolean):Mat {
-        if(group.size==1) return ImageOps.load(group.first(),s.quality.maxSide)
+        val limit=if(resizeSide>0) resizeSide else s.quality.maxSide
+        if(group.size==1) return ImageOps.load(group.first(),limit)
         val best=group.take(if(label=="Night") 5 else 3).maxBy { file ->
             val sample=ImageOps.load(file,720)
             try { TemporalStack.sharpness(sample) } finally { sample.release() }
         }
-        val anchor=ImageOps.load(best,s.quality.maxSide)
+        val anchor=ImageOps.load(best,limit)
         val stack=TemporalStack(anchor,strict)
         try {
             var i=1
@@ -85,7 +88,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                 if(file==best) continue
                 ensureRunning()
                 stage("$label ${++i}/${group.size}")
-                val next=ImageOps.load(file,s.quality.maxSide)
+                val next=ImageOps.load(file,limit)
                 val aligned=try { Alignment.align(anchor,next) } finally { next.release() }
                 if(aligned!=null) try {
                     stack.add(aligned)
@@ -113,13 +116,15 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         // Lamp recovery has a separate setting and cannot mutate the saved Photo HDR state.
         val hdrSettings=if(night) s.copy(hdr=HdrMode.HIGH,style=HdrStyle.NATURAL,cutoff=242,
             recovery=82,subjectLock=true,useDepth=false,rawHdr=false) else s
-        val plain=mode==CaptureMode.PHOTO && !beauty && !s.ai && !s.mirrorSelfie &&
+        val plain=resizeSide==0 && mode==CaptureMode.PHOTO && !beauty && !s.ai && !s.mirrorSelfie &&
             s.look==Look.ORIGINAL && s.ratio==FrameRatio.STANDARD && s.format==SaveFormat.JPEG &&
             inputData.getBoolean("sourceStandard",true)
         if(!hdr && s.hdr==HdrMode.EXTREME && (mode==CaptureMode.PHOTO || mode==CaptureMode.PORTRAIT))
             status="HDR skipped • no short exposure. Check flash and storage."
         if (files.size==1 && plain) return null
         var image=stack(groups.getValue(0f),s,if(night) "Night" else "Clean", night || !s.ai || s.motionGuard)
+        val aim=PortraitPoint.read(inputData.getFloat("aimX",-1f),inputData.getFloat("aimY",-1f))
+        var selected:Mat?=null
         var subject:Mat? = null
         var depth:Mat? = null
         var parts:PortraitParts?=null
@@ -130,7 +135,10 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
             }
             if (s.ai || portrait || hdr && hdrSettings.subjectLock) {
                 stage("Subject")
-                subject = SubjectMasker.mask(ctx,image,2+s.feather/6,parts.takeIf { portrait })
+                val masks=SubjectMasker.analyze(ctx,image,2+s.feather/6,parts.takeIf { portrait },
+                    if(portrait) s else null,aim)
+                subject=masks.all
+                selected=masks.selected
             }
             if ((hdr && hdrSettings.subjectLock && hdrSettings.useDepth) ||
                 (portrait && s.portraitDepth)) {
@@ -152,13 +160,14 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                             if(!runCatching { RawHighlights.apply(next,frames) }.getOrDefault(false))
                                 warning="RAW guide unavailable • JPEG HDR used"
                         }
-                        val frame=try { Alignment.align(image,next) } finally { next.release() } ?: continue
+                        val frame=try { Alignment.register(image,next) } finally { next.release() } ?: continue
                         try {
                             stage("HDR")
-                            fusion.merge(frame,ev)
+                            fusion.merge(frame.rgb,ev,frame.motion)
                             if(ev<0f) alignedShort++
-                        } finally { frame.release() }
+                        } finally { frame.close() }
                     }
+                    fusion.finish()
                     recoveredHighlights=fusion.recovered>0
                     val area=100.0*fusion.recovered/image.total()
                     if(s.hdr==HdrMode.EXTREME || groups.keys.any { it<0 }) {
@@ -201,13 +210,11 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                 stage("Portrait")
                 try {
                     val z=depth.takeIf { s.portraitDepth }
-                    var effect=PortraitBokehEngine.apply(image,subject,z,s.blurStyle,s.aperture)
-                    if(effect==PortraitBokehEngine.Result.NO_SUBJECT && z!=null) {
-                        val alternate=PortraitMasks.depthSubject(z)
-                        if(alternate!=null) try {
-                            effect=PortraitBokehEngine.apply(image,alternate,z,s.blurStyle,s.aperture)
-                        } finally { alternate.release() }
-                    }
+                    val matte=PortraitSelection.refine(image,selected,subject,z,aim,s)
+                    val effect=try {
+                        PortraitBokehEngine.apply(image,matte,z,s.blurStyle,s.aperture,
+                            false,s.portraitUltra,s.portraitMode,aim,subject)
+                    } finally { matte?.release() }
                     when(effect) {
                         PortraitBokehEngine.Result.NO_SUBJECT -> warning="No clear subject • saved without blur"
                         PortraitBokehEngine.Result.MASK -> if(s.portraitDepth) status="Portrait • subject blur without depth"
@@ -245,7 +252,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                     SaveFormat.JPEG
                 }
             } finally { bitmap.recycle() }
-        } finally { image.release(); subject?.release(); depth?.release(); parts?.close() }
+        } finally { image.release(); selected?.release(); subject?.release(); depth?.release(); parts?.close() }
     }
 
     private suspend fun stage(name:String) {
@@ -262,14 +269,15 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         private const val KEY_MODE="mode"
         fun enqueue(context:Context, uri:Uri, frames:List<File>, settings:CameraSettings,
                     mode:CaptureMode, stops:FloatArray=floatArrayOf(), ratio:Float=.75f, generation:Long=-1L, measuredShort:Float?=null,
-                    sourceStandard:Boolean=true):java.util.UUID {
+                    sourceStandard:Boolean=true,resizeSide:Int=0,aim:PortraitPoint?=null):java.util.UUID {
             val request=OneTimeWorkRequestBuilder<ImageProcessorWorker>()
                 .addTag(WORK_TAG)
                 .addTag("shot-"+frames.first().parentFile!!.name)
                 .setInputData(workDataOf(KEY_URI to uri.toString(),
                     KEY_FRAMES to frames.map { it.path }.toTypedArray(), KEY_SETTINGS to settings.toJson(),
                     KEY_MODE to mode.name, "generation" to generation, "exposures" to stops, "ratio" to ratio,
-                    "sourceStandard" to sourceStandard, "measuredShort" to (measuredShort ?: 0f)))
+                    "aimX" to (aim?.x ?: -1f), "aimY" to (aim?.y ?: -1f),
+                    "sourceStandard" to sourceStandard, "resizeSide" to resizeSide, "measuredShort" to (measuredShort ?: 0f)))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork("image_queue",
                 ExistingWorkPolicy.APPEND_OR_REPLACE,request)

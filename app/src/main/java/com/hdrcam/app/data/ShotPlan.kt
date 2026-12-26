@@ -102,16 +102,30 @@ object ShotPlan {
             return highlightWeight(luma,peak,settings.cutoff,false,movement)
         val margin=if(settings.hdr==HdrMode.EXTREME) 8 else 4
         val floor=settings.cutoff-margin
-        if(luma<=floor || peak<maxOf(floor+1,238)) return 0f
+        if(luma<=floor) return 0f
         val end=minOf(255,settings.cutoff+if(settings.hdr==HdrMode.EXTREME) 6 else 9)
         val x=((luma-floor).toFloat()/(end-floor)).coerceIn(0f,1f)
-        return x*x*(3f-2f*x)*(1f-movement)
+        return x*x*(3f-2f*x)*ramp(peak,232,244)*(1f-movement)
     }
 
-    /** This last gate is deliberately evaluated after smoothing. */
+    private fun ramp(value:Int,low:Int,high:Int):Float {
+        val t=((value-low).toFloat()/(high-low)).coerceIn(0f,1f)
+        return t*t*(3f-2f*t)
+    }
+
+    // A wide shoulder for low frequencies. A single saturated channel enters
+    // continuously rather than changing the luma formula at a fixed code value.
+    fun shoulder(luma:Int,peak:Int,s:CameraSettings):Float {
+        val extra=when(s.hdr) { HdrMode.EXTREME -> 9; HdrMode.HIGH -> 5; else -> 0 }
+        val white=ramp(luma,s.cutoff-30-extra,254-extra)
+        val color=ramp(peak,218-extra,255)*ramp(luma,176,236)
+        return max(white,color*.8f)
+    }
+
+
     fun highlightWeight(luma: Int, peak: Int, cutoff: Int, protected: Boolean, movement: Float): Float {
-        if (protected || movement >= 1f || peak < 250 || luma <= cutoff) return 0f
+        if (protected || movement >= 1f || luma <= cutoff) return 0f
         val t = ((luma - cutoff).toFloat() / (255 - cutoff).coerceAtLeast(1)).coerceIn(0f,1f)
-        return t*t*(3f-2f*t) * (1f - movement.coerceAtLeast(0f))
+        return t*t*(3f-2f*t) * ramp(peak,248,255) * (1f - movement.coerceAtLeast(0f))
     }
 }

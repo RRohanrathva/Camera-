@@ -38,6 +38,7 @@ fun ModeTool(vm:CameraViewModel,s:CameraSettings,panel:String,open:(String)->Uni
         night && s.nightProfile==NightProfile.TRIPOD -> "Tripod · keep steady"
         night -> "Night · ${s.nightProfile.label}"
         !s.portraitBlur || s.aperture>=16f -> "Blur off"
+        s.portraitMode==PortraitMode.OBJECT -> stopLabel(s.aperture)+"  ·  Object"
         !s.portraitPreview -> stopLabel(s.aperture)+"  ·  Portrait"
         vm.portraitReady -> stopLabel(s.aperture)+"  ·  Ready"
         vm.sceneMoving -> stopLabel(s.aperture)+"  ·  Hold still"
@@ -56,6 +57,22 @@ fun ModeTool(vm:CameraViewModel,s:CameraSettings,panel:String,open:(String)->Uni
             fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
         if(!vm.busy) Icon(Icons.Default.ExpandLess,null,Modifier.size(16.dp),tint=color)
     }
+}
+
+@Composable
+fun SubjectControls(s:CameraSettings,edit:((CameraSettings)->CameraSettings)->Unit) {
+    Choice("Subject",PortraitMode.entries,s.portraitMode,{ it.label }) { mode ->
+        edit { it.copy(portraitMode=mode) }
+    }
+    Text(when(s.portraitMode) {
+        PortraitMode.AUTO -> "Tap a subject or let the camera choose near the centre."
+        PortraitMode.SINGLE -> "Tap one person to separate them from other people."
+        PortraitMode.GROUP -> "Keep the people in the group in focus."
+        PortraitMode.OBJECT -> "Tap the object. Fine edges are checked after capture."
+    },fontSize=12.sp,color=Color.LightGray)
+    Toggle("Ultra Quality",s.portraitUltra) { value -> edit { it.copy(portraitUltra=value) } }
+    if(s.portraitUltra) Text("Extra edge processing takes longer after capture.",
+        fontSize=12.sp,color=Color.LightGray)
 }
 
 @Composable
@@ -78,10 +95,12 @@ fun PortraitPanel(vm:CameraViewModel,s:CameraSettings) {
         Text("Clear   f/16",fontSize=12.sp,color=Color.LightGray)
     }
     Spacer(Modifier.height(12.dp))
+    SubjectControls(s,vm::edit)
     Choice("Bokeh",BlurStyle.entries,s.blurStyle,{ it.label }) { style ->
         vm.edit { it.copy(blurStyle=style,portraitBlur=true) }
     }
-    Toggle("Live preview",s.portraitPreview) { value -> vm.edit { it.copy(portraitPreview=value) } }
+    if(s.portraitMode==PortraitMode.OBJECT) Text("Object blur is applied after capture.",fontSize=12.sp,color=Accent)
+    else Toggle("Live preview",s.portraitPreview) { value -> vm.edit { it.copy(portraitPreview=value) } }
     Text("Depth and light effects are refined after capture.",fontSize=12.sp,color=Color.LightGray)
 }
 

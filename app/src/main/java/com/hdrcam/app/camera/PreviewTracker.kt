@@ -63,7 +63,7 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         }
     }
 
-    fun analyze(bitmap:Bitmap, s:CameraSettings, zoom:Float, beautyPreview:Boolean, portrait:Boolean=false):Analysis {
+    fun analyze(bitmap:Bitmap, s:CameraSettings, zoom:Float, beautyPreview:Boolean, portrait:Boolean=false,aim:PortraitPoint?=null):Analysis {
         val w=bitmap.width
         val h=bitmap.height
         val pixels=IntArray(w*h)
@@ -137,7 +137,7 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         } else missed=0
         val motion=changes>gray.size*.055 || tiles.any { it>gray.size/48*.24 }
         val beauty=beautyPreview && faces.isNotEmpty() && s.beautyOn && s.density>0
-        val bokeh=portrait && failures<3 && s.portraitBlur &&
+        val bokeh=portrait && s.portraitMode!=PortraitMode.OBJECT && failures<3 && s.portraitBlur &&
             s.portraitPreview && s.aperture<16f
         var hasPortrait=false
         val edited = if(beauty || bokeh) runCatching {
@@ -151,6 +151,10 @@ class PreviewTracker(private val context:Context):AutoCloseable {
                     try {
                         mask=(segmenter ?: SceneModels.Session(context,false).also { segmenter=it }).infer(rgb)
                         failures=0
+                        val point=aim ?: if(selected && target!=null) PortraitPoint(target.x,target.y) else null
+                        val subject=PortraitSelection.select(mask,null,point,s.portraitMode)
+                        mask.release()
+                        mask=subject
                         hasPortrait=PortraitBokehEngine.apply(rgb,mask,null,s.blurStyle,s.aperture,true)==
                             PortraitBokehEngine.Result.MASK
                     } catch(e:Exception) {

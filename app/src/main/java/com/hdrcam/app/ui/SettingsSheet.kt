@@ -180,6 +180,7 @@ fun SettingsSheet(s:CameraSettings,edit:Update,info:CameraInfo,onDismiss:()->Uni
                                 }
                                 "Portrait" -> Group("Background blur") {
                                     Toggle("Portrait background blur",s.portraitBlur) { v -> edit { it.copy(portraitBlur=v) } }
+                                    SubjectControls(s,edit)
                                     Toggle("Gradual blur with depth",s.portraitDepth) { v -> edit { it.copy(portraitDepth=v) } }
                                     Toggle("Live portrait preview",s.portraitPreview) { v -> edit { it.copy(portraitPreview=v) } }
                                     Choice("Blur style", BlurStyle.entries, s.blurStyle, { it.label }) { v -> edit { it.copy(blurStyle = v) } }
@@ -190,9 +191,9 @@ fun SettingsSheet(s:CameraSettings,edit:Update,info:CameraInfo,onDismiss:()->Uni
                                 }
                                 "Quality & format" -> Group("Saving") {
                                     when {
-                                        info.photoSpec?.large==true -> androidx.compose.material3.Text("Full original JPEG · edited copies up to 4096 px")
-                                        info.manualSize -> androidx.compose.material3.Text("Processing at ${info.photoSpec?.mp} MP before cropping")
-                                        else -> Choice("Processing quality · Auto MP", Quality.entries, s.quality, { it.label }) { v -> edit { it.copy(quality = v) } }
+                                        info.photo?.fullOriginal==true -> androidx.compose.material3.Text("Full original JPEG · edited copies up to 4096 px")
+                                        info.photo?.preset!=null -> Text("${info.photo.preset.label} before cropping")
+                                        else -> Choice("Processing quality", Quality.entries, s.quality, { it.label }) { v -> edit { it.copy(quality = v) } }
                                     }
                                     Choice("Save format", SaveFormat.entries, s.format, { it.label }) { v -> edit { it.copy(format = v) } }
                                 }

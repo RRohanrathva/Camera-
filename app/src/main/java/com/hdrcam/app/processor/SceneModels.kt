@@ -55,39 +55,43 @@ object SceneModels {
         null
     }
 
-    // Use the most distant decile of the subject as the boundary. Ambiguous areas stay protected.
-    fun protection(subject: Mat?, depth: Mat?, lock: Boolean): Mat? {
-        if (!lock) return null
-        if (subject == null && depth == null) return Mat.ones(N,N,CvType.CV_32F)
-        val count = N*N
-        val soft = FloatArray(count)
-        subject?.let {
-            val small = ImageOps.resize(it,Size(256.0,256.0))
-            small.get(0,0,soft)
-            small.release()
+    /** Keep the higher-resolution subject probabilities. Inverse depth may
+     * supplement them, but noisy depth alone must not paint a hard sky edge. */
+    fun protection(subject:Mat?,depth:Mat?,lock:Boolean):Mat? {
+        if(!lock) return null
+        val guard=subject?.clone() ?: Mat.zeros(N,N,CvType.CV_32F)
+        val count=guard.total().toInt()
+        val alpha=FloatArray(count)
+        guard.get(0,0,alpha)
+        var reliable=false
+        if(depth!=null) {
+            val d=FloatArray(depth.total().toInt())
+            depth.get(0,0,d)
+            if(d.all(Float::isFinite)) {
+                val sorted=d.sortedArray()
+                val lo=sorted[sorted.size/20]
+                val span=sorted[sorted.size*19/20]-lo
+                if(span>.001f) {
+                    reliable=true
+                    val map=ImageOps.resize(depth,guard.size())
+                    val z=FloatArray(count)
+                    map.get(0,0,z); map.release()
+                    val samples=ArrayList<Float>()
+                    for(i in alpha.indices step 13) if(alpha[i]>.65f) samples.add(z[i])
+                    samples.sort()
+                    val plane=if(samples.size>16) samples[samples.size/10] else lo+span*.62f
+                    for(i in z.indices) {
+                        val t=((z[i]-plane)/span/.23f+.55f).coerceIn(0f,1f)
+                        val support=if(subject==null) 1f else (.19f+alpha[i]*1.4f).coerceAtMost(1f)
+                        alpha[i]=max(alpha[i],t*t*(3-2*t)*support)
+                    }
+                }
+            }
         }
-        val z = FloatArray(count)
-        depth?.get(0,0,z)
-        val sorted = z.sortedArray()
-        val lo = sorted[count/20]
-        val span = sorted[count*19/20]-lo
-        val samples = FloatArray(count)
-        var n = 0
-        for (i in z.indices) if (soft[i] > .65f) samples[n++] = z[i]
-        samples.sort(0,n)
-        val boundary = if (n > 100) samples[n/10] - span * .06f else lo + span * .52f
-        val hasDepth = depth != null && span > .001f
-        // A valid empty segmentation is expected for a landscape. Failure of
-        // both models still locks the frame, as does an unusable depth-only map.
-        val uncertain = subject==null && !hasDepth
-        for (i in z.indices) {
-            val nearer = hasDepth && z[i] >= boundary
-            soft[i] = if (soft[i] > .12f || nearer || uncertain || !soft[i].isFinite()) 1f else 0f
+        for(i in alpha.indices) {
+            if((subject==null && !reliable) || !alpha[i].isFinite()) alpha[i]=1f
         }
-        val guard = Mat(N,N,CvType.CV_32F).apply { put(0,0,soft) }
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,Size(5.0,5.0))
-        Imgproc.dilate(guard,guard,kernel)
-        kernel.release()
+        guard.put(0,0,alpha)
         return guard
     }
 }

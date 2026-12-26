@@ -1,5 +1,7 @@
 package com.hdrcam.app.processor
 
+import com.hdrcam.app.data.PortraitMode
+import com.hdrcam.app.data.PortraitPoint
 import com.hdrcam.app.data.BlurStyle
 import com.hdrcam.app.data.PortraitOptics
 import org.opencv.core.*
@@ -11,8 +13,10 @@ object PortraitBokehEngine {
 
     /** All large intermediates stay on the working grid, apart from the final
      * RGB layer and its 8-bit alpha. Only the last operation touches the input. */
+    @JvmOverloads
     fun apply(img:Mat, subject:Mat?, depth:Mat?, style:BlurStyle, aperture:Float,
-              preview:Boolean=false):Result {
+              preview:Boolean=false,ultra:Boolean=false,mode:PortraitMode=PortraitMode.AUTO,
+              aim:PortraitPoint?=null,all:Mat?=null):Result {
         val strength=PortraitOptics.strength(aperture)
         if(strength<=.001f) return Result.DISABLED
         if(subject==null) return Result.NO_SUBJECT
@@ -32,7 +36,18 @@ object PortraitBokehEngine {
             matte.get(0,0,opacity)
             if(!PortraitMasks.valid(opacity)) return Result.NO_SUBJECT
 
-            val falloff=if(!preview && depth!=null) separation(depth,mask,gray) else null
+            val falloff=if(!preview && depth!=null) separation(depth,mask,gray,aim,mode) else null
+            val isolate=mode==PortraitMode.SINGLE || mode==PortraitMode.OBJECT || (mode==PortraitMode.AUTO && aim!=null)
+            if(falloff!=null && all!=null && mode!=PortraitMode.GROUP) {
+                val others=own(ImageOps.resize(all,size))
+                val a=FloatArray(pixels)
+                others.get(0,0,a)
+                for(i in a.indices) {
+                    val excluded=(a[i]-opacity[i]).coerceIn(0f,1f)
+                    val floor=if(isolate) .5f else .22f
+                    falloff[i]=max(falloff[i],floor*smooth(.05f,.8f,excluded))
+                }
+            }
             val radius=max(1,(max(size.width,size.height)*.025*strength).roundToInt())
             val amount=FloatArray(pixels)
             val weights=FloatArray(pixels)
@@ -52,7 +67,7 @@ object PortraitBokehEngine {
                 val diff=light-(average[i].toInt() and 255)
                 val sparkle=smooth(194f,249f,light.toFloat())*smooth(8f,90f,diff.toFloat())
                 weights[i]=bg*(1f+sparkle*9f)*(.04f+.96f*smooth(.015f,.32f,sep))
-                amount[i]=(1f-smooth(.06f,.66f,person))*smooth(.005f,.34f,sep)*
+                amount[i]=(if(ultra) 1f else 1f-smooth(.06f,.66f,person))*smooth(.005f,.34f,sep)*
                     (strength*4.5f).coerceAtMost(1f)
             }
             val w=own(Mat(size,CvType.CV_32F).apply { put(0,0,weights) })
@@ -62,10 +77,10 @@ object PortraitBokehEngine {
             multiplyChannels(linear,w)
             val composite=own(Mat.zeros(size,CvType.CV_32FC3))
             val coverage=FloatArray(pixels)
-            val levels=if(falloff==null || radius<4) 1 else 3
+            val levels=if(falloff==null || radius<4) 1 else if(ultra) 5 else 3
             val blend=FloatArray(pixels)
             for(level in 0 until levels) {
-                val r=if(levels==1) radius else max(1,(radius*(.18+level*.41)).roundToInt())
+                val r=if(levels==1) radius else max(1,(radius*(.18+level*.82/(levels-1))).roundToInt())
                 val zones=if(style==BlurStyle.CAT_EYE && !preview && level==levels-1) 5 else 1
                 for(zone in 0 until zones) {
                     val k=kernel(style,r,zone)
@@ -79,7 +94,7 @@ object PortraitBokehEngine {
                         for(i in blend.indices) {
                             val support=blend[i]
                             if(support<.003f || amount[i]<=0f) { blend[i]=0f; continue }
-                            val position=if(levels==1) 0f else falloff!![i]*2f
+                            val position=if(levels==1) 0f else falloff!![i]*(levels-1)
                             var mix=(1f-abs(position-level)).coerceAtLeast(0f)
                             if(zones>1) mix*=catWeight(i,small.cols(),small.rows(),zone)
                             coverage[i]+=mix
@@ -107,13 +122,17 @@ object PortraitBokehEngine {
             val alphaSmall=own(Mat(size,CvType.CV_8U).apply { put(0,0,alpha) })
             val layer=own(ImageOps.resize(rgb,img.size()))
             val full=own(ImageOps.resize(alphaSmall,img.size()))
-            // Veto a confident subject again at the output resolution. The
-            // upsampled alpha can otherwise leak back across a one-pixel edge.
-            val veto=own(Mat())
-            subject.convertTo(veto,CvType.CV_8U,255.0)
-            val protect=own(ImageOps.resize(veto,img.size()))
-            Imgproc.threshold(protect,protect,150.0,255.0,Imgproc.THRESH_BINARY)
-            full.setTo(Scalar(0.0),protect)
+            if(ultra) {
+                val protect=own(EdgeMatte.resolve(img,subject,false))
+                Core.bitwise_not(protect,protect)
+                Core.multiply(full,protect,full,1.0/255)
+            } else {
+                val veto=own(Mat())
+                subject.convertTo(veto,CvType.CV_8U,255.0)
+                val protect=own(ImageOps.resize(veto,img.size()))
+                Imgproc.threshold(protect,protect,150.0,255.0,Imgproc.THRESH_BINARY)
+                full.setTo(Scalar(0.0),protect)
+            }
             blend8(img,layer,full)
             return if(falloff==null) Result.MASK else Result.DEPTH
         } finally { owned.forEach { it.release() } }
@@ -124,7 +143,7 @@ object PortraitBokehEngine {
         return v*v*(3f-2f*v)
     }
 
-    private fun separation(depth:Mat,mask:Mat,gray:Mat):FloatArray? {
+    private fun separation(depth:Mat,mask:Mat,gray:Mat,aim:PortraitPoint?,mode:PortraitMode):FloatArray? {
         val grid=ImageOps.resize(mask,depth.size())
         val n=depth.total().toInt()
         val z=FloatArray(n)
@@ -144,11 +163,25 @@ object PortraitBokehEngine {
         if(a<16 || b<32) return null
         subject.sort(0,a)
         scene.sort(0,b)
-        val focus=subject[a/3]
+        var focus=subject[a/3]
+        if(aim!=null && mode!=PortraitMode.GROUP) {
+            val sample=FloatArray(n)
+            var count=0
+            val width=depth.cols()
+            val height=depth.rows()
+            for(i in 0 until n) if(people[i]>.48f &&
+                abs((i%width+.5f)/width-aim.x)<.045f && abs((i/width+.5f)/height-aim.y)<.045f)
+                sample[count++]=z[i]
+            if(count>=6) { sample.sort(0,count); focus=sample[count/2] }
+        }
         val far=scene[b/20]
         val spread=scene[b*19/20]-far
         if(focus-far<=max(.0001f,spread*.14f)) return null
-        for(i in z.indices) z[i]=PortraitOptics.defocus(z[i],focus,far)
+        val nearBlur=mode==PortraitMode.SINGLE || mode==PortraitMode.OBJECT || mode==PortraitMode.AUTO && aim!=null
+        for(i in z.indices) {
+            val distance=if(nearBlur && z[i]>focus) 2*focus-z[i] else z[i]
+            z[i]=PortraitOptics.defocus(distance,focus,far)
+        }
         val plane=Mat(depth.size(),CvType.CV_32F).apply { put(0,0,z) }
         val coarse=ImageOps.resize(plane,gray.size())
         plane.release()

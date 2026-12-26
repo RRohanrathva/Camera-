@@ -56,7 +56,8 @@ object PortraitMasks {
 
     /** A depth fallback for a frame-filling subject. Only use it when the
      * perimeter is measurably farther than the centre and the map has contrast. */
-    fun depthSubject(depth:Mat):Mat? {
+    @JvmOverloads
+    fun depthSubject(depth:Mat,aim:com.hdrcam.app.data.PortraitPoint?=null):Mat? {
         val w=depth.cols()
         val h=depth.rows()
         val d=FloatArray(w*h)
@@ -67,7 +68,8 @@ object PortraitMasks {
         for(y in 0 until h step 2) for(x in 0 until w step 2) {
             val u=abs((x+.5f)/w-.5f)
             val v=abs((y+.5f)/h-.5f)
-            if(u<.13f && v<.16f) middle.add(d[y*w+x])
+            if(if(aim==null) u<.13f && v<.16f else
+                abs((x+.5f)/w-aim.x)<.055f && abs((y+.5f)/h-aim.y)<.055f) middle.add(d[y*w+x])
             if(u>.44f || v>.45f) rim.add(d[y*w+x])
         }
         if(middle.size<16 || rim.size<16) return null

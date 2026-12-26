@@ -42,8 +42,7 @@ data class CameraInfo(
     val torchAvailable:Boolean=false,
     val cameraId:String="",
     val photos:PhotoCatalog?=null,
-    val photoSpec:PhotoSpec?=null,
-    val manualSize:Boolean=false,
+    val photo:PhotoChoice?=null,
     val videoOptions:List<VideoSpec> = emptyList(),
     val videoSpec:VideoSpec=VideoSpec(),
     val videoFilters:Boolean=false,
@@ -53,12 +52,15 @@ data class CameraInfo(
     val wideActive:Boolean=false,
     val wideMax:Float=1f,
     val minFocus: Float = 0f
-)
+) {
+    val photoSpec get()=photo?.source
+}
 
 data class ProControls(val iso: Int = 0, val shutterNs: Long = 0, val focus: Float = -1f, val wb: Int = CaptureRequest.CONTROL_AWB_MODE_AUTO)
 
 class CaptureOutput(val uri: Uri, val frames: List<File>, val stops:FloatArray,
-    val reopen:Boolean, val generation:Long, val resolved:CameraSettings, val measuredShort:Float?)
+    val reopen:Boolean, val generation:Long, val resolved:CameraSettings, val measuredShort:Float?,
+    val photo:PhotoChoice)
 
 /**
  * Direct Camera2 session on a TextureView. This is needed for a real captureBurst() with
@@ -133,7 +135,7 @@ class BurstCameraController(private val context: Context) {
         }.minByOrNull { it.second }
     }
 
-    private fun photoCatalog(map:StreamConfigurationMap):PhotoCatalog {
+    private fun photoCatalog(map:StreamConfigurationMap, rejected:PhotoSpec?):PhotoCatalog {
         val sizes=mutableListOf<PhotoSpec>()
         fun collect(source:StreamConfigurationMap, maximum:Boolean) {
             source.getOutputSizes(ImageFormat.JPEG)?.forEach {
@@ -152,13 +154,13 @@ class BurstCameraController(private val context: Context) {
                     ?.let { collect(it,true) }
             }
         }
-        return PhotoCatalog(sizes)
+        return PhotoCatalog(sizes.filterNot { it==rejected })
     }
 
     @SuppressLint("MissingPermission")
     suspend fun open(texture: SurfaceTexture, useFront: Boolean, requestedZoom: Float, video: Boolean, raw: Boolean = false,
                      preferredVideo:VideoSpec=VideoSpec(), gpu:Boolean=true,
-                     preferredPhotos:Map<String,String> = emptyMap(), prefs:CameraSettings=CameraSettings()) {
+                     rejected:PhotoSpec?=null, prefs:CameraSettings=CameraSettings()) {
         close()
         clippedFraction=.02f
         shadows=0f
@@ -186,9 +188,9 @@ class BurstCameraController(private val context: Context) {
         val profiles=if(video) VideoProfiles.options(chars,map) else emptyMap()
         val selected=VideoSpec.choose(profiles.keys.toList(),preferredVideo)
         targetFps=profiles[selected]
-        val photos=if(video) null else photoCatalog(map)
-        val manual=photos?.find(preferredPhotos[id])
-        val jpegSize=manual ?: photos?.auto
+        val photos=if(video) null else photoCatalog(map,rejected)
+        val photo=photos?.find(prefs.photoSizes[id]) ?: photos?.default
+        val jpegSize=photo?.source
         val previewAspect=if(jpegSize==null || jpegSize.standard) 4f/3f else jpegSize.width.toFloat()/jpegSize.height
         val previews=map.getOutputSizes(SurfaceTexture::class.java)
         val previewSize = previews.filter { (if(video) abs(it.width*9-it.height*16)<20 else abs(it.width.toFloat()/it.height-previewAspect)<1f/60f) && it.width<=if(video && selected.fps>30) 1280 else 1920 }
@@ -223,7 +225,7 @@ class BurstCameraController(private val context: Context) {
             antiModes=options,hardwareSteady=nativeEis,
             softwareSteady=if(video && gpu) prefs.steady else Steady.OFF,
             wideActive=usingWide,wideMax=if(usingWide) minOf(.999f,zoomRange.upper*lensBase) else 1f,
-            cameraId=id, photos=photos, photoSpec=jpegSize, manualSize=manual!=null,
+            cameraId=id, photos=photos, photo=photo,
             videoOptions=profiles.keys.toList().ifEmpty { listOf(selected) }, videoSpec=selected,
             torchAvailable=chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true,
             videoFilters=video && gpu,
@@ -456,7 +458,8 @@ class BurstCameraController(private val context: Context) {
         val camera = checkNotNull(device) { "Camera not ready" }
         val s = checkNotNull(session) { "Camera not ready" }
         val reader = checkNotNull(jpeg) { "Still capture unavailable" }
-        val spec=checkNotNull(info.photoSpec)
+        val photo=checkNotNull(info.photo)
+        val spec=photo.source
         if(mode==CaptureMode.PORTRAIT) {
             // Wait briefly for the HAL to echo a newly selected zoom ratio
             // before sampling AF, AE and motion. Some devices omit this key.
@@ -665,8 +668,8 @@ class BurstCameraController(private val context: Context) {
             if(received<plan.size-1) onError("Original saved • partial burst")
             else if(plan.any { it<0f } && stops.none { it<0f })
                 onError("Original saved • camera did not lower exposure")
-            val processing=spec.processing(resolved,info.manualSize).forLens(front)
-            val shots=CaptureOutput(uri,files,stops.toFloatArray(),interrupted,generation,processing,measuredShort)
+            val processing=photo.processing(resolved).forLens(front)
+            val shots=CaptureOutput(uri,files,stops.toFloatArray(),interrupted,generation,processing,measuredShort,photo)
             guide?.finish(shortCount)
             if (raw!=null && settings.raw) {
                 val saved=try { withTimeoutOrNull(4000) {

@@ -2,6 +2,24 @@ package com.hdrcam.app.data
 
 import kotlin.math.*
 
+enum class PortraitMode(val label:String) {
+    AUTO("Auto"), SINGLE("Single Subject"), GROUP("Group"), OBJECT("Object")
+}
+
+/** Finder coordinates are already relative to the uncropped, zoomed preview. */
+data class PortraitPoint(val x:Float,val y:Float) {
+    companion object {
+        fun read(x:Float,y:Float)=if(x in 0f..1f && y in 0f..1f) PortraitPoint(x,y) else null
+
+        fun fromPreview(x:Float,y:Float,front:Boolean,previewAspect:Float,photoAspect:Float):PortraitPoint {
+            val crop=Crop.center(photoAspect,previewAspect)
+            // Mirroring of the saved photo is applied only after bokeh.
+            return PortraitPoint(crop.x(if(front) 1f-x else x).coerceIn(0f,1f),
+                crop.y(y).coerceIn(0f,1f))
+        }
+    }
+}
+
 enum class NightProfile(val label:String) {
     AUTO("Auto"), HANDHELD("Handheld"), TRIPOD("Tripod")
 }

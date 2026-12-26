@@ -135,15 +135,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         controller.setTorch(torch)
     }
 
-    fun configurePhoto(spec:PhotoSpec?) {
+    fun configurePhoto(preset:PhotoPreset) {
         if(mode==CaptureMode.VIDEO || busy || recording || !ready) return
         val lens=info.cameraId
-        if(spec!=null && info.photos?.find(spec.key)!=spec) return
-        if(settings.value.photoSizes[lens]==spec?.key) return
-        edit {
-            it.copy(photoSizes=if(spec==null) it.photoSizes-lens else it.photoSizes+(lens to spec.key))
-        }
-        restart()
+        val selected=info.photos?.get(preset) ?: return
+        if(settings.value.photoSizes[lens]==preset.key && selected==info.photo) return
+        edit { it.copy(photoSizes=it.photoSizes+(lens to preset.key)) }
+        if(selected!=info.photo) restart()
     }
 
     fun configureVideo(spec:VideoSpec) {
@@ -173,29 +171,31 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun openPhoto(surface:SurfaceTexture, pref:CameraSettings) {
         val raw=pref.raw || pref.rawHdr
-        suspend fun open(sizes:Map<String,String>) {
+        suspend fun open(rejected:PhotoSpec?=null) {
             try {
-                controller.open(surface,front,zoom,false,raw,preferredPhotos=sizes,prefs=pref)
+                controller.open(surface,front,zoom,false,raw,rejected=rejected,prefs=pref)
             } catch(cancel:CancellationException) { throw cancel }
               catch(error:Exception) {
                 if(!raw || !controller.info.rawActive) throw error
-                controller.open(surface,front,zoom,false,false,preferredPhotos=sizes,prefs=pref)
+                controller.open(surface,front,zoom,false,false,rejected=rejected,prefs=pref)
             }
         }
 
         try {
-            open(pref.photoSizes)
+            open()
         } catch(cancel:CancellationException) { throw cancel }
           catch(error:Exception) {
-            if(!controller.info.manualSize) throw error
-            // A reported JPEG size can still be rejected together with this preview.
-            open(emptyMap())
+            // Retry once without the rejected stream. The picker must describe
+            // the replacement session, including any remaining downsample paths.
+            val failed=controller.info.photo ?: throw error
+            if(failed.preset==null) throw error
+            open(failed.source)
         }
         val active=controller.info
         val lens=active.cameraId
-        if(!active.manualSize && lens in pref.photoSizes) {
+        if(lens in pref.photoSizes && pref.photoSizes[lens]!=active.photo?.preset?.key) {
             edit { it.copy(photoSizes=it.photoSizes-lens) }
-            message="Size unavailable • Auto ${active.photoSpec?.mp} MP"
+            message="Size unavailable • using " + (active.photo?.preset?.label ?: "lens resolution")
         } else if(raw && !active.rawActive) {
             message="RAW unavailable • using JPEG"
         }
@@ -258,6 +258,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val videoChanged = (m == CaptureMode.VIDEO) != (mode == CaptureMode.VIDEO)
         torch=false
         portraitReady=false
+        if(mode==CaptureMode.PORTRAIT || m==CaptureMode.PORTRAIT) resetFocus()
         mode = m
         if (videoChanged) restart() else controller.update(newPro = pro.takeIf { m == CaptureMode.PRO })
     }
@@ -314,7 +315,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             else -> "Exposure"
         })
         controller.focusAt(x,y,hold)
-        if(!hold) tapJob=viewModelScope.launch { delay(3500); resetFocus() }
+        if(!hold && mode!=CaptureMode.PORTRAIT) tapJob=viewModelScope.launch { delay(3500); resetFocus() }
     }
     fun analysis(a:Analysis) {
         if(!ready) return
@@ -376,9 +377,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 val snapshot = settings.value
                 val shotMode = mode
                 val ratio=snapshot.ratio.portrait(screenRatio)
+                // Snapshot the user's choice before the burst, even if processing queues up.
+                val tracked=selection?.let { selected -> target?.let { it.x to it.y } ?: selected }
+                val focus=tapped?.let { it.x to it.y } ?: tracked
+                val spec=info.photoSpec
+                val aim=if(shotMode==CaptureMode.PORTRAIT && spec!=null && focus!=null)
+                    PortraitPoint.fromPreview(focus.first,focus.second,front,
+                        info.previewSize.height.toFloat()/info.previewSize.width,spec.height.toFloat()/spec.width)
+                    else null
                 val out = cameraLock.withLock { controller.capture(snapshot, shotMode) }
                 lastWork=ImageProcessorWorker.enqueue(getApplication(),out.uri,out.frames,out.resolved,shotMode,out.stops,ratio,out.generation,out.measuredShort,
-                    sourceStandard=info.photoSpec?.standard!=false)
+                    sourceStandard=out.photo.source.standard,resizeSide=out.photo.resizeSide,aim=aim)
                 if(out.reopen) restart()
             } catch (timeout:TimeoutCancellationException) {
                 message="Camera timed out. Reopening…"

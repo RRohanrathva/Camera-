@@ -81,8 +81,9 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
                 val image=if(source.isAvailable) runCatching { source.getBitmap(w,h) }.getOrNull() else null
                 if(image!=null) {
                     val zoom=vm.zoom
+                    val focus=vm.tapped?.let { PortraitPoint(it.x,it.y) }
                     val output=try {
-                        withContext(Dispatchers.Default) { tracker.analyze(image,options,zoom,beauty,bokeh) }
+                        withContext(Dispatchers.Default) { tracker.analyze(image,options,zoom,beauty,bokeh,focus) }
                     } catch(e:CancellationException) { throw e }
                       catch(e:Exception) { android.util.Log.w("Finder","Frame skipped",e); null }
                     if(filters) onFrame(Bitmap.createScaledBitmap(image,78,104,true))

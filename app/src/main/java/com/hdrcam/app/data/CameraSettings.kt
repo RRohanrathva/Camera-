@@ -47,6 +47,8 @@ data class CameraSettings(
     val beautyClean:Boolean=true,
     val blurStyle: BlurStyle = BlurStyle.CIRCULAR,
     val aperture: Float = 2.8f,
+    val portraitMode:PortraitMode=PortraitMode.AUTO,
+    val portraitUltra:Boolean=true,
     val portraitBlur:Boolean=true,
     val portraitDepth:Boolean=true,
     val portraitPreview:Boolean=true,
@@ -115,6 +117,8 @@ data class CameraSettings(
         .put("underEye",beauty.underEye).put("jaw",beauty.jaw)
         .put("blur", blurStyle.name)
         .put("aperture", aperture.toDouble())
+        .put("portraitMode",portraitMode.name)
+        .put("portraitUltra",portraitUltra)
         .put("portraitBlur",portraitBlur)
         .put("portraitDepth",portraitDepth)
         .put("portraitPreview",portraitPreview)
@@ -199,6 +203,8 @@ data class CameraSettings(
                 beautyClean=o.optBoolean("beautyClean",d.beautyClean),
                 blurStyle = o.enum("blur", d.blurStyle),
                 aperture = o.optDouble("aperture", 2.8).toFloat().coerceIn(1.4f, 16f),
+                portraitMode=o.enum("portraitMode",d.portraitMode),
+                portraitUltra=o.optBoolean("portraitUltra",d.portraitUltra),
                 portraitBlur=o.optBoolean("portraitBlur",d.portraitBlur),
                 portraitDepth=o.optBoolean("portraitDepth",d.portraitDepth),
                 portraitPreview=o.optBoolean("portraitPreview",d.portraitPreview),
@@ -264,7 +270,7 @@ data class CameraSettings(
                 photoSizes = o.optJSONObject("photoSizes")?.let { saved ->
                     saved.keys().asSequence().mapNotNull { lens ->
                         val key = saved.optString(lens)
-                        if (key.matches(Regex("[1-9][0-9]{0,5}x[1-9][0-9]{0,5}"))) lens to key else null
+                        PhotoPreset.fromSaved(key)?.let { lens to it.key }
                     }.toMap()
                 }.orEmpty(),
                 raw = o.optBoolean("raw", d.raw)
