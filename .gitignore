@@ -13,3 +13,4 @@ app/build/
 app/src/main/assets/face_landmarker.task
 app/src/main/assets/selfie.tflite
 app/src/main/assets/depth.tflite
+app/src/main/assets/portrait.tflite

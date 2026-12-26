@@ -5,7 +5,7 @@ import kotlin.math.*
 import com.hdrcam.app.data.BeautyValues
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
-import org.opencv.photo.Photo
+
 
 object BeautyEngine {
     private val OVAL = intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109)
@@ -16,17 +16,30 @@ object BeautyEngine {
     private val LIPS = intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
     private val MOUTH_INNER = intArrayOf(78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191)
 
-    fun apply(context: Context, img: Mat, v: BeautyValues, density: Int) {
+    fun apply(context: Context, img: Mat, v: BeautyValues, density: Int, parts:PortraitParts?=null):Int {
         val d = density / 100.0
-        if (d <= 0) return
+        if (d <= 0) return 0
         val scaled=ImageOps.scaledTo(img,1280)
         val bmp=ImageOps.toBitmap(scaled)
         scaled.release()
-        val faces=try { FacePoints(context).use { it.detect(bmp) } } finally { bmp.recycle() }
-        applyFaces(img,v,d,faces)
+        val faces=try {
+            FacePoints(context).use { model ->
+                model.detect(bmp).ifEmpty {
+                    // A second detection attempt on a brighter copy never changes the capture.
+                    val sample=ImageOps.scaledTo(img,960)
+                    try {
+                        sample.convertTo(sample,-1,1.22,14.0)
+                        val copy=ImageOps.toBitmap(sample)
+                        try { model.detect(copy) } finally { copy.recycle() }
+                    } finally { sample.release() }
+                }
+            }
+        } finally { bmp.recycle() }
+        return applyFaces(img,v,d,faces,parts)
     }
 
-    fun applyFaces(img:Mat,v:BeautyValues,d:Double,faces:List<Mesh>) {
+    fun applyFaces(img:Mat,v:BeautyValues,d:Double,faces:List<Mesh>,parts:PortraitParts?=null):Int {
+        var processed=0
         // Process each face on its own crop to stay fast and light.
         for (face in faces) {
             if(face.size<478 || face.any { !it.first.isFinite() || !it.second.isFinite() }) continue
@@ -42,17 +55,21 @@ object BeautyEngine {
             if (rect.width < 40 || rect.height < 40) continue
             val crop = img.submat(rect)
             val local=points.map { Point(it.x-x,it.y-y) }
+            val hair=parts?.patch(parts.hair,rect,img)
+            val skin=parts?.patch(parts.skin,rect,img)
             try {
-                processFace(crop,local,v,d)
+                processFace(crop,local,v,d,hair,skin)
                 reshape(crop,local,v,d)
-            } finally { crop.release() }
+                processed++
+            } finally { hair?.release(); skin?.release(); crop.release() }
         }
+        return processed
     }
 
     /** A smooth inverse displacement field, localized to face landmarks.
      * Work at up to 384px, then sample the original only once. */
     private fun reshape(face:Mat, p:List<Point>, v:BeautyValues, density:Double) {
-        if (maxOf(v.cheeks,v.eyeSize,v.nose,v.chin,v.head)==0 || density<=0) return
+        if (maxOf(v.cheeks,v.eyeSize,v.nose,v.chin,v.head,v.jaw)==0 || density<=0) return
         val w=face.cols()
         val h=face.rows()
         val scale=min(1.0,384.0/max(w,h))
@@ -76,6 +93,18 @@ object BeautyEngine {
         }
         move(p[1],.8,v.head,.12,.12)
         move(p[2],.63,v.cheeks,.29,0.0)
+        // Independent jaw control. Move each side toward the face centre.
+        for(i in intArrayOf(172,397)) {
+            val side=p[i]
+            val direction=if(side.x<p[1].x) 1 else -1
+            val jawRadius=width*.245
+            if(v.jaw>0) for(y in 0 until ny) for(x in 0 until nx) {
+                val dx=(x+.5)*w/nx-side.x
+                val dy=(y+.5)*h/ny-side.y
+                val strength=(1.0-(dx*dx+dy*dy)/(jawRadius*jawRadius)).coerceAtLeast(0.0)
+                mx[y*nx+x]-=(direction*strength*strength*width*.00043*v.jaw*density).toFloat()
+            }
+        }
         move(p[4],.195,v.nose,.30,.07)
         move(p[152],.28,v.chin,0.0,0.0,.05)
         for (eye in intArrayOf(468,473)) move(p[eye],.16,v.eyeSize,-.24,-.24)
@@ -114,12 +143,17 @@ object BeautyEngine {
 
     private fun soft(mask: Mat, sigma: Double, amount: Double): Mat {
         val f = Mat().also { mask.convertTo(it, CvType.CV_32F, 1.0 / 255) }
-        Imgproc.GaussianBlur(f, f, Size(0.0, 0.0), sigma.coerceAtLeast(1.0))
+        if(sigma>8) {
+            val small=ImageOps.scaledTo(f,max(32,(max(f.cols(),f.rows())*7/sigma).roundToInt()))
+            Imgproc.GaussianBlur(small,small,Size(0.0,0.0),sigma*small.cols()/f.cols())
+            Imgproc.resize(small,f,mask.size())
+            small.release()
+        } else Imgproc.GaussianBlur(f, f, Size(0.0, 0.0), sigma.coerceAtLeast(1.0))
         Core.multiply(f, Scalar(amount), f)
         return f
     }
 
-    private fun processFace(face: Mat, p: List<Point>, v: BeautyValues, d: Double) {
+    private fun processFace(face: Mat, p: List<Point>, v: BeautyValues, d: Double,hair:Mat?,parsed:Mat?) {
         val w = face.cols().toDouble()
         val sigma = w / 120
 
@@ -132,6 +166,8 @@ object BeautyEngine {
         kernel.release()
         Core.subtract(skin, features, skin)
         val mid=SkinGuide.refine(face,skin,listOf(p[50],p[280],p[205],p[425]),v.textureKeep)
+        val lower=polygon(face.size(),p,intArrayOf(132,98,2,327,361,397,365,379,400,377,152,148,176,149,150,136,172))
+        FaceRetouch.guard(face,skin,mid,lower,hair,parsed)
         val allowed=Mat()
         skin.convertTo(allowed,CvType.CV_32F,1.0/255)
         if(v.shine>0) SkinGuide.reduceShine(face,skin,mid,v.shine*.01*d)
@@ -144,13 +180,18 @@ object BeautyEngine {
             return m
         }
 
-        if (v.detail > 0) {
-            val crisp=face.clone()
-            unsharp(crisp,v.detail/100.0*d*.7,1.5)
-            val m=skinMask(1.0)
-            ImageOps.blend(face,crisp,m)
-            crisp.release(); m.release()
+        if(v.detail>0) {
+            val detail=Mat()
+            lower.convertTo(detail,CvType.CV_32F,.6/255)
+            Core.subtract(detail,allowed,detail)
+            Core.max(detail,Scalar(0.0),detail)
+            if(hair!=null) Core.max(detail,hair,detail)
+            val inside=skinMask(.19)
+            Core.max(detail,inside,detail)
+            FaceRetouch.detail(face,detail,v.detail*.006*d)
+            inside.release(); detail.release()
         }
+        lower.release()
         if (v.contour>0) {
             val map=Mat.zeros(face.size(),CvType.CV_8U)
             val center=p[6]
@@ -168,45 +209,27 @@ object BeautyEngine {
             ImageOps.blend(face,shade,edge)
             listOf(map,glow,lit,skinOnly,shade,edge).forEach { it.release() }
         }
-        if (v.blemish > 0) {
-            // A median removes small spots; limit it to pixels that differ clearly from it.
-            val med = Mat()
-            Imgproc.medianBlur(face, med, ((w / 50).toInt() or 1).coerceIn(3, 15))
-            val diff = Mat()
-            Core.absdiff(face, med, diff)
-            val spots = ImageOps.gray(diff)
-            Imgproc.threshold(spots, spots, 10.0, 255.0, Imgproc.THRESH_BINARY)
-            val strong=Mat()
-            Imgproc.threshold(skin,strong,88.0,255.0,Imgproc.THRESH_BINARY)
-            Core.bitwise_and(spots,strong,spots)
-            strong.release()
-            if (Core.countNonZero(spots) > 0) {
-                val healed = Mat()
-                Photo.inpaint(face, spots, healed, 3.0, Photo.INPAINT_TELEA)
-                val m=soft(spots,1.0,v.blemish/100.0*d)
-                Core.multiply(m,allowed,m)
-                ImageOps.blend(face,healed,m)
-                healed.release(); m.release()
-            }
-            med.release(); diff.release(); spots.release()
-        }
+        if(v.blemish>0) FaceRetouch.spots(face,skin,allowed,d*v.blemish/100.0)
         if (v.smooth > 0) {
             val smooth = Mat()
-            Imgproc.bilateralFilter(face, smooth, 9, 25.0 + v.smooth * 0.4, 7.0)
-            val mask=skinMask(v.smooth/100.0*d*.85)
+            val base=ImageOps.scaledTo(face,1000)
+            Imgproc.bilateralFilter(base,smooth,9,28.0+v.smooth*.47,5.0)
+            base.release()
+            if(smooth.size()!=face.size()) Imgproc.resize(smooth,smooth,face.size())
+            val mask=skinMask(v.smooth/100.0*d*(.97-v.textureKeep*.0018))
             ImageOps.blend(face,smooth,mask)
             mask.release(); smooth.release()
         }
         if (v.tone > 0) {
             val toned = Mat()
-            Core.add(face, Scalar(14.0, 9.0, 5.0), toned)
+            face.convertTo(toned,-1,.94,20.0)
             val m=skinMask(v.tone/100.0*d)
             ImageOps.blend(face,toned,m)
             m.release(); toned.release()
         }
         if (v.relight > 0) {
             val lit = Mat()
-            face.convertTo(lit, -1, 1.12, 14.0)
+            face.convertTo(lit, -1, 1.13, 28.0)
             val shade = Mat() // darker skin receives more light
             val gray=ImageOps.gray(face)
             gray.convertTo(shade, CvType.CV_32F, -1.0 / 200, 1.0)
@@ -216,6 +239,17 @@ object BeautyEngine {
             Core.multiply(mask, shade, mask)
             ImageOps.blend(face, lit, mask)
             lit.release(); mask.release(); shade.release()
+        }
+        if(v.underEye>0) {
+            val patch=polygon(face.size(),p,
+                intArrayOf(33,7,163,144,145,153,154,155,133,128,121,120,119,118,117,111),
+                intArrayOf(263,249,390,373,374,380,381,382,362,357,350,349,348,347,346,340))
+            val mask=soft(patch,w/100,v.underEye*.01*d)
+            Core.multiply(mask,allowed,mask)
+            val lit=Mat()
+            face.convertTo(lit,-1,.88,31.0)
+            ImageOps.blend(face,lit,mask)
+            patch.release(); mask.release(); lit.release()
         }
         if (v.eyes > 0) {
             val eyes = polygon(face.size(), p, LEFT_EYE, RIGHT_EYE)

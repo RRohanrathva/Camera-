@@ -29,11 +29,11 @@ fun VideoBar(vm:CameraViewModel,panel:String,toggle:(String)->Unit) {
     for(name in listOf("Resolution","FPS")) {
         val active=panel==name
         val box=RoundedCornerShape(10.dp)
-        Box(Modifier.height(45.dp).width(78.dp).clip(box).clickable(enabled=enabled) { toggle(name) },
+        Box(Modifier.height(45.dp).width(72.dp).clip(box).clickable(enabled=enabled) { toggle(name) },
             contentAlignment=Alignment.Center) {
             Text(if(name=="FPS") "${spec.fps} FPS" else spec.label,
                 Modifier.clip(box).background(if(active) Accent else Color.White.copy(.12f))
-                    .padding(horizontal=10.dp,vertical=6.dp),fontSize=14.sp,maxLines=1,
+                    .padding(horizontal=7.dp,vertical=6.dp),fontSize=14.sp,maxLines=1,
                 fontWeight=FontWeight.SemiBold,color=if(active) Color.Black else Color.White)
         }
     }
@@ -45,5 +45,19 @@ fun VideoBar(vm:CameraViewModel,panel:String,toggle:(String)->Unit) {
         }
         Text(String.format(Locale.US,"● %02d:%02d",elapsed/60,elapsed%60),color=Color(0xffff7373),
             fontWeight=FontWeight.Bold,fontSize=13.sp)
-    } else Text("16:9",color=Color.LightGray,fontSize=12.sp)
+    } else {
+        val mode=vm.info.softwareSteady
+        val label=when {
+            vm.info.hardwareSteady -> "Auto"
+            !vm.info.videoFilters -> "—"
+            else -> mode.label
+        }
+        Column(Modifier.height(48.dp).width(58.dp).clip(RoundedCornerShape(14.dp))
+            .clickable(enabled=enabled) { toggle("Steady") },
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+            Icon(Icons.Default.Vibration,"Video stabilization",Modifier.size(21.dp),
+                tint=if(mode.crop>1f || vm.info.hardwareSteady) Accent else Color.White)
+            Text(label,color=Color.White,fontSize=11.sp,maxLines=1,lineHeight=14.sp)
+        }
+    }
 }

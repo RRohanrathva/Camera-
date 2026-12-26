@@ -87,7 +87,7 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
                       catch(e:Exception) { android.util.Log.w("Finder","Frame skipped",e); null }
                     if(filters) onFrame(Bitmap.createScaledBitmap(image,78,104,true))
                     image.recycle()
-                    if (output!=null && touch==vm.touchVersion) {
+                    if (output!=null && touch==vm.touchVersion && abs(vm.zoom-zoom)<.025f*zoom) {
                         vm.analysis(output)
                         effectFrame=output.preview
                     }
@@ -98,9 +98,13 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
     }
 
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center) {
-        val displayWidth=maxOf(maxWidth,maxHeight*ratio)
+        // Reserve the same motion margin as the encoder. Touch and AF use this crop too.
+        val margin=if(video) vm.info.softwareSteady.crop else 1f
+        val displayWidth=maxOf(maxWidth,maxHeight*ratio)*margin
         val displayHeight=displayWidth/ratio
-        val crop=Crop.center(ratio,maxWidth/maxHeight)
+        val crop=Crop.center(ratio,maxWidth/maxHeight).let {
+            Crop((1-it.width/margin)/2,(1-it.height/margin)/2,it.width/margin,it.height/margin)
+        }
         val actual=Modifier.requiredSize(displayWidth,displayHeight)
         AndroidView(modifier=actual,factory={ context ->
             TextureView(context).also { tv ->
@@ -163,9 +167,14 @@ fun Finder(vm:CameraViewModel,s:CameraSettings,panel:String,compare:Boolean,
             })
         Canvas(Modifier.fillMaxSize()) {
             val lines=when(s.grid) {
-                GridMode.OFF -> emptyList()
+                GridMode.OFF,GridMode.DIAGONAL -> emptyList()
+                GridMode.FOUR -> listOf(.25f,.5f,.75f)
                 GridMode.THIRDS -> listOf(1/3f,2/3f)
                 GridMode.GOLDEN -> listOf(.382f,.618f)
+            }
+            if(s.grid==GridMode.DIAGONAL) {
+                drawLine(Color.White.copy(.55f),Offset.Zero,Offset(size.width,size.height),.8.dp.toPx())
+                drawLine(Color.White.copy(.55f),Offset(size.width,0f),Offset(0f,size.height),.8.dp.toPx())
             }
             lines.forEach {
                 drawLine(Color.White.copy(.4f),Offset(size.width*it,0f),Offset(size.width*it,size.height))

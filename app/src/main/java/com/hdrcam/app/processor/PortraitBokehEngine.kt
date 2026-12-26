@@ -30,8 +30,7 @@ object PortraitBokehEngine {
             val pixels=small.total().toInt()
             val opacity=FloatArray(pixels)
             matte.get(0,0,opacity)
-            val count=opacity.count { it>.65f }
-            if(count<max(12,pixels/750) || count>pixels*.985) return Result.NO_SUBJECT
+            if(!PortraitMasks.valid(opacity)) return Result.NO_SUBJECT
 
             val falloff=if(!preview && depth!=null) separation(depth,mask,gray) else null
             val radius=max(1,(max(size.width,size.height)*.025*strength).roundToInt())
@@ -158,6 +157,8 @@ object PortraitBokehEngine {
         val result=FloatArray(gray.total().toInt())
         refined.get(0,0,result)
         refined.release()
+        // A collapsed depth map otherwise silently produces an all-sharp frame.
+        if(result.count { it>.12f } < result.size/800) return null
         return result
     }
 

@@ -47,6 +47,11 @@ data class CameraInfo(
     val videoOptions:List<VideoSpec> = emptyList(),
     val videoSpec:VideoSpec=VideoSpec(),
     val videoFilters:Boolean=false,
+    val antiModes:List<AntiBanding> = emptyList(),
+    val hardwareSteady:Boolean=false,
+    val softwareSteady:Steady=Steady.OFF,
+    val wideActive:Boolean=false,
+    val wideMax:Float=1f,
     val minFocus: Float = 0f
 )
 
@@ -71,6 +76,8 @@ class BurstCameraController(private val context: Context) {
     private var jpeg: ImageReader? = null
     private var rawReader: ImageReader? = null
     private var usingWide=false
+    private var lensBase=1f
+    private var anti:AntiBanding?=null
     private var zoomRange=Range(1f,1f)
     private var locked=false
     private var tapAf=false
@@ -106,15 +113,24 @@ class BurstCameraController(private val context: Context) {
         manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing
     }
 
-    /** A separate back camera with a clearly shorter focal length, if the vendor exposes one. */
-    private fun ultraWideId(): String? {
-        fun focal(id: String) = manager.getCameraCharacteristics(id)
-            .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 99f
-        val main = mainId(CameraCharacteristics.LENS_FACING_BACK)
-        return manager.cameraIdList.filter {
-            it != main && manager.getCameraCharacteristics(it)
-                .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        }.minByOrNull(::focal)?.takeIf { focal(it) < focal(main) * 0.8f }
+    /** A logical ratio below 1 is preferred. Only use public, colour, stream-capable
+     * alternatives with a wider field of view than the main camera. */
+    private fun separateLens(main:String, video:Boolean):Pair<String,Float>? {
+        val base=manager.getCameraCharacteristics(main)
+        fun focal(c:CameraCharacteristics)=c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f
+        fun width(c:CameraCharacteristics)=c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 0f
+        return manager.cameraIdList.filter { it!=main }.mapNotNull { id ->
+            runCatching {
+                val c=manager.getCameraCharacteristics(id)
+                if(c.get(CameraCharacteristics.LENS_FACING)!=CameraCharacteristics.LENS_FACING_BACK) return@runCatching null
+                val map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return@runCatching null
+                if(map.getOutputSizes(SurfaceTexture::class.java).isNullOrEmpty()) return@runCatching null
+                if(video && VideoProfiles.options(c,map).isEmpty()) return@runCatching null
+                if(!video && map.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty()) return@runCatching null
+                val r=LensScale.relative(focal(base),width(base),focal(c),width(c)) ?: return@runCatching null
+                id to r
+            }.getOrNull()
+        }.minByOrNull { it.second }
     }
 
     private fun photoCatalog(map:StreamConfigurationMap):PhotoCatalog {
@@ -142,7 +158,7 @@ class BurstCameraController(private val context: Context) {
     @SuppressLint("MissingPermission")
     suspend fun open(texture: SurfaceTexture, useFront: Boolean, requestedZoom: Float, video: Boolean, raw: Boolean = false,
                      preferredVideo:VideoSpec=VideoSpec(), gpu:Boolean=true,
-                     preferredPhotos:Map<String,String> = emptyMap()) {
+                     preferredPhotos:Map<String,String> = emptyMap(), prefs:CameraSettings=CameraSettings()) {
         close()
         clippedFraction=.02f
         shadows=0f
@@ -157,12 +173,14 @@ class BurstCameraController(private val context: Context) {
         var id = mainId(facing)
         val mainRange = manager.getCameraCharacteristics(id).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
         val logicalWide = (mainRange?.lower ?: 1f) < 1f
-        val wide = if (front) null else ultraWideId()
+        val wide = if (front || logicalWide) null else separateLens(id,video)
         usingWide = !logicalWide && wide != null && requestedZoom < 1f
-        if (usingWide) id = wide!!
+        if (usingWide) id = checkNotNull(wide).first
+        lensBase=if(usingWide) checkNotNull(wide).second else 1f
+        ois=prefs.oisPriority
         chars = manager.getCameraCharacteristics(id)
         zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 1f)
-        zoom = zoomRange.clamp(if (usingWide) requestedZoom/.6f else requestedZoom)
+        zoom = LensScale.digital(requestedZoom,lensBase,zoomRange.lower,zoomRange.upper)
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
         val profiles=if(video) VideoProfiles.options(chars,map) else emptyMap()
@@ -186,12 +204,25 @@ class BurstCameraController(private val context: Context) {
         val rawSize=if (!video && chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)==true)
             map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width*it.height } else null
-        val lower=if(logicalWide) mainRange!!.lower else if (wide!=null) .6f else 1f
+        val lower=if(logicalWide) mainRange!!.lower else wide?.second ?: 1f
         val upper=mainRange?.upper ?: 1f
         // The RAW stream belongs to default sensor mode, and cannot share a maximum-mode still.
         val useRaw=raw && rawSize!=null && jpegSize?.maxMode!=true
 
+        val bands=chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: intArrayOf()
+        val options=AntiBanding.entries.filter { it.code in bands }
+        anti=prefs.antiBanding.resolve(options)
+        val hasOis=chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON)==true
+        // Camera2 EIS only as a direct-to-recorder fallback when OIS is not used.
+        val nativeEis=video && !gpu && prefs.steady!=Steady.OFF && !(hasOis && ois) &&
+            selected.height<=1080 && selected.fps<=30 &&
+            chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)==true
         info = CameraInfo(
+            antiModes=options,hardwareSteady=nativeEis,
+            softwareSteady=if(video && gpu) prefs.steady else Steady.OFF,
+            wideActive=usingWide,wideMax=if(usingWide) minOf(.999f,zoomRange.upper*lensBase) else 1f,
             cameraId=id, photos=photos, photoSpec=jpegSize, manualSize=manual!=null,
             videoOptions=profiles.keys.toList().ifEmpty { listOf(selected) }, videoSpec=selected,
             torchAvailable=chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true,
@@ -236,7 +267,7 @@ class BurstCameraController(private val context: Context) {
         if (video) {
             val encoder=prepareRecorder().surface
             val target=if(gpu) {
-                val gl=VideoPipe(selected,onError)
+                val gl=VideoPipe(selected,prefs.steady,onError)
                 pipe=gl
                 gl.prepare(encoder)
             } else encoder
@@ -279,11 +310,12 @@ class BurstCameraController(private val context: Context) {
     private fun applyCommon(b: CaptureRequest.Builder) {
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
-        // OIS on, EIS off: no stabilization crop.
+        anti?.let { b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,it.code) }
         if (info.oisAvailable) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
-        b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,if(info.hardwareSteady)
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         b.set(CaptureRequest.CONTROL_AF_MODE, if (tapAf && info.focusable &&
             chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(CaptureRequest.CONTROL_AF_MODE_AUTO)==true)
             CaptureRequest.CONTROL_AF_MODE_AUTO else afMode)
@@ -356,8 +388,18 @@ class BurstCameraController(private val context: Context) {
         }.onFailure { onError(it.message ?: "Preview failed") }
     }
 
+    fun setBanding(mode:AntiBanding) {
+        anti=mode.resolve(info.antiModes)
+        if(anti==null && ::builder.isInitialized) builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,null)
+        refreshPreview()
+    }
+
     fun update(newZoom: Float? = null, newEv: Int = ev, newOis: Boolean = ois, newPro: ProControls? = pro) {
-        if (newZoom!=null) zoom=zoomRange.clamp(if (usingWide) newZoom/.6f else newZoom)
+        if (newZoom!=null) {
+            val ratio=LensScale.digital(newZoom,lensBase,zoomRange.lower,zoomRange.upper)
+            if(abs(ratio-zoom)>.045f || (ratio<1f)!=(zoom<1f)) pipe?.lensChanged()
+            zoom=ratio
+        }
         ev=newEv; ois=newOis; pro=newPro
         refreshPreview()
     }
@@ -415,6 +457,17 @@ class BurstCameraController(private val context: Context) {
         val s = checkNotNull(session) { "Camera not ready" }
         val reader = checkNotNull(jpeg) { "Still capture unavailable" }
         val spec=checkNotNull(info.photoSpec)
+        if(mode==CaptureMode.PORTRAIT) {
+            // Wait briefly for the HAL to echo a newly selected zoom ratio
+            // before sampling AF, AE and motion. Some devices omit this key.
+            withTimeoutOrNull(250L) {
+                while(true) {
+                    val live=lastResult?.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: break
+                    if(abs(live-zoom)<.01f) break
+                    delay(12)
+                }
+            }
+        }
         val night=mode==CaptureMode.NIGHT
         val autoFlash=!night && settings.flash==FlashMode.AUTO &&
             (lastResult?.get(CaptureResult.CONTROL_AE_STATE)==CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
@@ -430,7 +483,7 @@ class BurstCameraController(private val context: Context) {
         val regular=!useFlash && (mode==CaptureMode.PHOTO || mode==CaptureMode.PORTRAIT)
         val auto=regular && settings.hdr==HdrMode.AUTO
         val mayBracket=regular && settings.hdr!=HdrMode.OFF
-        val multiple=mayBracket || mode==CaptureMode.NIGHT || (regular && settings.ai && settings.stack)
+        val multiple=mayBracket || mode==CaptureMode.NIGHT || (regular && (settings.ai || settings.cleanBeauty) && settings.stack)
         freeze=true
         val guide=if(rawReader!=null && settings.rawHdr && zoom==1f && !usingWide && mayBracket)
             RawGuide.create(chars,jpegOrientation()) else null
@@ -612,7 +665,7 @@ class BurstCameraController(private val context: Context) {
             if(received<plan.size-1) onError("Original saved • partial burst")
             else if(plan.any { it<0f } && stops.none { it<0f })
                 onError("Original saved • camera did not lower exposure")
-            val processing=spec.processing(resolved,info.manualSize)
+            val processing=spec.processing(resolved,info.manualSize).forLens(front)
             val shots=CaptureOutput(uri,files,stops.toFloatArray(),interrupted,generation,processing,measuredShort)
             guide?.finish(shortCount)
             if (raw!=null && settings.raw) {

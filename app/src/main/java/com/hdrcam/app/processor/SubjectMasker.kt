@@ -11,7 +11,7 @@ import org.opencv.core.*
 
 object SubjectMasker {
     /** Combine local person segmentation with general subject segmentation when installed. */
-    suspend fun mask(context: Context, rgb: Mat, feather: Int): Mat? {
+    suspend fun mask(context: Context, rgb: Mat, feather: Int, parts:PortraitParts?=null): Mat? {
         val small = ImageOps.scaledTo(rgb,640)
         val person = SceneModels.estimate(context,small,false)
         val general = try {
@@ -29,15 +29,18 @@ object SubjectMasker {
             } finally { client.close(); bitmap.recycle() }
         } catch (cancel: CancellationException) { throw cancel }
           catch (e:Exception) { Log.i("SubjectMasker","Using bundled segmentation", e); null }
-        val mask = general ?: Mat.zeros(small.size(),CvType.CV_32F)
-        if (person != null) {
-            val scaled = ImageOps.resize(person,small.size())
-            Core.max(mask,scaled,mask)
-            scaled.release()
-            person.release()
-        }
-        small.release()
-        if (general == null && person == null) { mask.release(); return null }
+        val mask=try {
+            if(parts!=null) PortraitMasks.combine(general,person,parts,small.size())
+            else {
+                val result=general?.clone() ?: if(person!=null) Mat.zeros(small.size(),CvType.CV_32F) else null
+                if(person!=null && result!=null) {
+                    val scaled=ImageOps.resize(person,small.size())
+                    Core.max(result,scaled,result)
+                    scaled.release()
+                }
+                result
+            }
+        } finally { small.release(); general?.release(); person?.release() } ?: return null
         val medium = ImageOps.scaledTo(rgb,1152)
         val luma = ImageOps.gray(medium)
         val scaled = ImageOps.resize(mask,medium.size())

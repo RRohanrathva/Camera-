@@ -166,7 +166,7 @@ fun CameraScreen(vm:CameraViewModel) {
                     Icon(Icons.Default.Settings,"Settings")
                 }
             }
-            AnimatedContent(panel.takeIf { it in listOf("Flash","Ratio","HDR","Megapixels","AI","Resolution","FPS","Portrait","Night") }.orEmpty(),
+            AnimatedContent(panel.takeIf { it in listOf("Flash","Ratio","HDR","Megapixels","AI","Resolution","FPS","Steady","Portrait","Night") }.orEmpty(),
                 transitionSpec={ (fadeIn(tween(140))+expandVertically(expandFrom=Alignment.Top)) togetherWith
                     (fadeOut(tween(100))+shrinkVertically(shrinkTowards=Alignment.Top)) },
                 label="Quick menu") { active ->
@@ -174,6 +174,9 @@ fun CameraScreen(vm:CameraViewModel) {
                 Column(Modifier.fillMaxWidth().heightIn(max=menuMaxHeight)
                     .background(Color(0xF01C2023)).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     when(active) {
+                        "Steady" -> {
+                            StabilizationControls(s,vm.info,vm::edit)
+                        }
                         "Portrait" -> PortraitPanel(vm,s)
                         "Night" -> NightPanel(vm,s)
                         "Megapixels" -> MegapixelPanel(vm,s,ratio) { spec ->

@@ -24,7 +24,7 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         onReady = { android.util.Log.i("PreviewTracker","Face landmark inference ready") }
     )
     private var segmenter:SceneModels.Session?=null
-    private var previewUnavailable=false
+    private var failures=0
     private var last:FaceBox?=null
     private var previous:IntArray?=null
     private var missed=0
@@ -137,7 +137,7 @@ class PreviewTracker(private val context:Context):AutoCloseable {
         } else missed=0
         val motion=changes>gray.size*.055 || tiles.any { it>gray.size/48*.24 }
         val beauty=beautyPreview && faces.isNotEmpty() && s.beautyOn && s.density>0
-        val bokeh=portrait && !motion && !previewUnavailable && s.portraitBlur &&
+        val bokeh=portrait && failures<3 && s.portraitBlur &&
             s.portraitPreview && s.aperture<16f
         var hasPortrait=false
         val edited = if(beauty || bokeh) runCatching {
@@ -150,10 +150,11 @@ class PreviewTracker(private val context:Context):AutoCloseable {
                 if(bokeh) {
                     try {
                         mask=(segmenter ?: SceneModels.Session(context,false).also { segmenter=it }).infer(rgb)
+                        failures=0
                         hasPortrait=PortraitBokehEngine.apply(rgb,mask,null,s.blurStyle,s.aperture,true)==
                             PortraitBokehEngine.Result.MASK
                     } catch(e:Exception) {
-                        previewUnavailable=true
+                        failures++
                         android.util.Log.w("Portrait","Preview unavailable",e)
                     }
                 }

@@ -54,7 +54,7 @@ object Finish {
             }
         } else null
         val coarse=ByteArray(w*3)
-        val strengthNoise=(amount*(1.12f+.45f*noiseLevel)).coerceAtMost(1f)
+        val strengthNoise=((if(s.cleanBeauty) max(.80f,amount) else amount)*(1.12f+.45f*noiseLevel)).coerceAtMost(1f)
         // Texture guide at a lower frequency than the grain. Separate luminance
         // and chroma suppression so a flat shadow never gets the hair treatment.
         val guide=ImageOps.scaledTo(image,1080)
@@ -138,7 +138,7 @@ object Finish {
                         val chroma=if(s.color) (original-y)*(if(sky) .065f else if(leaf) .045f else .022f)+
                             wb[c]*(y/96f).coerceAtMost(1f) else 0f
                         val tone=lift-rolloff+contrast+chroma+sharpen
-                        val noise=(fine*lumaNoise*(1f-.40f*protect)+residual*colorNoise*(1f-.16f*protect))*strengthNoise
+                        val noise=(fine*lumaNoise*(1f-(if(s.cleanBeauty) .08f else .40f)*protect)+residual*colorNoise*(1f-.16f*protect))*strengthNoise
                         line[i+c]=(original+change*tone-noise).roundToInt().coerceIn(0,255).toByte()
                     }
                 }

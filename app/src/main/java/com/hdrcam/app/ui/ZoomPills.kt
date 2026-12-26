@@ -27,7 +27,8 @@ private fun zoomLabel(z:Float)=if(z%1f==0f) "${z.toInt()}×" else String.format(
 fun ZoomPills(vm:CameraViewModel) {
     var wheel by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
-    val levels=vm.info.zoomLevels
+    val levels=if(vm.recording && vm.info.separateWide)
+        vm.info.zoomLevels.filter { (it<1f)==vm.info.wideActive } else vm.info.zoomLevels
     val z=vm.zoom
     LaunchedEffect(z,wheel,dragging) {
         if(wheel && !dragging) { delay(1900); wheel=false }

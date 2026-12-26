@@ -9,7 +9,7 @@ enum class CaptureMode(val label: String) { PHOTO("Photo"), PORTRAIT("Portrait")
 enum class UnderExposure(val label: String, val ev: Float) { AUTO("Auto", 0f), EV15("-1.5", -1.5f), EV2("-2.0", -2f), EV3("-3.0", -3f), EV4("−4.0", -4f) }
 enum class BlurStyle(val label: String) { CIRCULAR("Natural"), CAT_EYE("Cat Eye"), HEXAGON("Hexagon") }
 enum class Quality(val label: String, val maxSide: Int) { BALANCED("Balanced", 3000), HIGH("High", 4096), ULTRA("Ultra", Int.MAX_VALUE) }
-enum class GridMode(val label: String) { OFF("Off"), THIRDS("3x3"), GOLDEN("Golden") }
+enum class GridMode(val label: String) { OFF("Off"), THIRDS("3×3"), GOLDEN("Golden"), DIAGONAL("Diagonal"), FOUR("4×4") }
 enum class SaveFormat(val label: String, val ext: String, val mime: String) {
     JPEG("JPEG", "jpg", "image/jpeg"), HEIF("HEIF", "heic", "image/heic")
 }
@@ -19,14 +19,15 @@ data class BeautyValues(
     val eyes: Int = 0, val lips: Int = 0, val detail: Int = 0,
     val cheeks: Int = 0, val eyeSize: Int = 0, val nose: Int = 0, val chin: Int = 0,
     val head: Int = 0, val contour: Int = 0,
-    val shine: Int = 0, val textureKeep: Int = 0
+    val shine: Int = 0, val textureKeep: Int = 0, val underEye:Int=0, val jaw:Int=0
 )
 
 enum class BeautyPreset(val label: String, val values: BeautyValues) {
     OFF("Off", BeautyValues()),
     NATURAL("Natural", BeautyValues(30, 18, 10, 22, 12, 0, 10, shine=28, textureKeep=80)),
-    LIGHT("Light", BeautyValues(48, 35, 22, 32, 22, 12, 15, shine=38, textureKeep=65)),
-    STUDIO("Studio", BeautyValues(63, 55, 36, 52, 35, 20, 24, shine=60, textureKeep=52))
+    FRESH("Fresh", BeautyValues(48, 35, 22, 38, 22, 12, 15, shine=38, textureKeep=65, underEye=20)),
+    SOFT("Soft", BeautyValues(76, 60, 16, 35, 18, 0, 6, shine=48, textureKeep=32, underEye=28)),
+    STUDIO("Studio", BeautyValues(63, 55, 36, 52, 35, 20, 24, shine=60, textureKeep=52, underEye=32))
 }
 
 enum class HdrStyle(val label: String) { NATURAL("Natural"), SMART("Smart") }
@@ -40,6 +41,10 @@ data class CameraSettings(
     val cutoff: Int = 242,
     val subjectLock: Boolean = true,
     val oisPriority: Boolean = true,
+    val steady:Steady=Steady.NORMAL,
+    val mirrorSelfie:Boolean=false,
+    val antiBanding:AntiBanding=AntiBanding.AUTO,
+    val beautyClean:Boolean=true,
     val blurStyle: BlurStyle = BlurStyle.CIRCULAR,
     val aperture: Float = 2.8f,
     val portraitBlur:Boolean=true,
@@ -89,6 +94,14 @@ data class CameraSettings(
     val photoSizes: Map<String, String> = emptyMap(),
     val raw: Boolean = false
 ) {
+    /** Snapshot the capture camera before the UI can switch lenses. */
+    fun forLens(front:Boolean)=copy(mirrorSelfie=front && mirrorSelfie)
+    fun setRetouch(enabled:Boolean):CameraSettings {
+        if(!enabled) return copy(beautyOn=false)
+        return copy(beautyOn=true,density=density.takeIf { it>0 } ?: 80,
+            beauty=beauty.takeUnless { it==BeautyValues() } ?: BeautyPreset.NATURAL.values)
+    }
+    val cleanBeauty get()=beautyOn && density>0 && beautyClean && noise
     fun toJson(): String = JSONObject()
         .put("flash", flash.name)
         .put("hdr", hdr.name)
@@ -97,6 +110,9 @@ data class CameraSettings(
         .put("cutoff", cutoff)
         .put("lock", subjectLock)
         .put("ois", oisPriority)
+        .put("steady",steady.name).put("mirrorSelfie",mirrorSelfie)
+        .put("antiBanding",antiBanding.name).put("beautyClean",beautyClean)
+        .put("underEye",beauty.underEye).put("jaw",beauty.jaw)
         .put("blur", blurStyle.name)
         .put("aperture", aperture.toDouble())
         .put("portraitBlur",portraitBlur)
@@ -177,6 +193,10 @@ data class CameraSettings(
                 cutoff = o.optInt("cutoff", d.cutoff).let { if (it < 228) 242 else it.coerceAtMost(254) },
                 subjectLock = o.optBoolean("lock", d.subjectLock),
                 oisPriority = o.optBoolean("ois", d.oisPriority),
+                steady=o.enum("steady",d.steady),
+                mirrorSelfie=o.optBoolean("mirrorSelfie",d.mirrorSelfie),
+                antiBanding=o.enum("antiBanding",d.antiBanding),
+                beautyClean=o.optBoolean("beautyClean",d.beautyClean),
                 blurStyle = o.enum("blur", d.blurStyle),
                 aperture = o.optDouble("aperture", 2.8).toFloat().coerceIn(1.4f, 16f),
                 portraitBlur=o.optBoolean("portraitBlur",d.portraitBlur),
@@ -189,6 +209,8 @@ data class CameraSettings(
                 beautyOn = o.optBoolean("beautyOn", d.beautyOn),
                 density = o.optInt("density", d.density).coerceIn(0, 100),
                 beauty = BeautyValues(
+                    underEye=o.optInt("underEye",0).coerceIn(0,100),
+                    jaw=o.optInt("jaw",0).coerceIn(0,100),
                     smooth = o.optInt("smooth", b.smooth).coerceIn(0, 100),
                     blemish = o.optInt("blemish", b.blemish).coerceIn(0, 100),
                     tone = o.optInt("tone", b.tone).coerceIn(0, 100),

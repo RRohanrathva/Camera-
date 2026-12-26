@@ -14,7 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 
 /** Camera2 -> external texture -> encoder surface. Only this thread owns GL.
  * The finder uses the same RGB matrix. Camera audio goes directly to MediaRecorder. */
-class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
+class VideoPipe(private val spec:VideoSpec,private val level:Steady,private val warn:(String)->Unit) {
     private val thread=HandlerThread("VideoGL").apply { start() }
     private val handler=Handler(thread.looper)
     private var display=EGL_NO_DISPLAY
@@ -26,6 +26,14 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
     private var program=0
     private var matrixLocation=0
     private var rowsLocation=0
+    private var windowLocation=0
+    private var probeLocation=0
+    private val motion=FrameStabilizer(level)
+    private val pixels=ByteBuffer.allocateDirect(FrameStabilizer.W*FrameStabilizer.H*4)
+    private val luma=IntArray(FrameStabilizer.W*FrameStabilizer.H)
+    private var tracking=level!=Steady.OFF
+    @Volatile private var resetMotion=false
+    fun lensChanged() { resetMotion=true }
     private val vertices=ByteBuffer.allocateDirect(8*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f)); position(0) }
     @Volatile private var rows=rgbRows(Look.ORIGINAL,0)
@@ -76,10 +84,11 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
         attach(GL_VERTEX_SHADER,"""
             attribute vec2 pos;
             uniform mat4 st;
+            uniform vec3 sampleWindow;
             varying vec2 uv;
             void main() {
                 gl_Position=vec4(pos,0.,1.);
-                uv=(st*vec4(pos*.5+.5,0.,1.)).xy;
+                uv=(st*vec4(pos*.5*sampleWindow.z+.5+sampleWindow.xy,0.,1.)).xy;
             }
         """)
         attach(GL_FRAGMENT_SHADER,"""#extension GL_OES_EGL_image_external : require
@@ -87,8 +96,13 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
             varying vec2 uv;
             uniform samplerExternalOES frame;
             uniform vec4 coeff[3];
+            uniform bool probe;
             void main() {
                 vec4 v=vec4(texture2D(frame,uv).rgb,1.);
+                if(probe) {
+                    gl_FragColor=vec4(vec3(dot(v.rgb,vec3(.25,.5,.25))),1.);
+                    return;
+                }
                 gl_FragColor=vec4(clamp(vec3(dot(v,coeff[0]),dot(v,coeff[1]),dot(v,coeff[2])),0.,1.),1.);
             }
         """)
@@ -97,6 +111,8 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
         check(count[0]!=0) { glGetProgramInfoLog(program) }
         glUseProgram(program)
         matrixLocation=glGetUniformLocation(program,"st")
+        windowLocation=glGetUniformLocation(program,"sampleWindow")
+        probeLocation=glGetUniformLocation(program,"probe")
         rowsLocation=glGetUniformLocation(program,"coeff[0]")
         val pos=glGetAttribLocation(program,"pos")
         glEnableVertexAttribArray(pos)
@@ -120,6 +136,8 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
                 if(enabled) {
                     it.getTransformMatrix(transform)
                     glUniformMatrix4fv(matrixLocation,1,false,transform,0)
+                    if(tracking) measure(it.timestamp)
+                    glUniform3f(windowLocation,motion.tx,motion.ty,if(tracking) 1f/level.crop else 1f)
                     glUniform4fv(rowsLocation,3,rows,0)
                     glDrawArrays(GL_TRIANGLE_STRIP,0,4)
                     EGLExt.eglPresentationTimeANDROID(display,window,it.timestamp)
@@ -131,6 +149,30 @@ class VideoPipe(private val spec:VideoSpec,private val warn:(String)->Unit) {
             }
         },handler)
     }
+    /** Probe a small unfiltered copy in the back buffer. The full pass overwrites
+     * it completely before the one swap and keeps the camera timestamp for audio. */
+    private fun measure(timestamp:Long) {
+        try {
+            if(resetMotion) { resetMotion=false; motion.reset() }
+            glUniform1i(probeLocation,1)
+            glUniform3f(windowLocation,0f,0f,1f)
+            glViewport(0,0,FrameStabilizer.W,FrameStabilizer.H)
+            glDrawArrays(GL_TRIANGLE_STRIP,0,4)
+            pixels.clear()
+            glReadPixels(0,0,FrameStabilizer.W,FrameStabilizer.H,GL_RGBA,GL_UNSIGNED_BYTE,pixels)
+            check(glGetError()==GL_NO_ERROR)
+            for(i in luma.indices) luma[i]=pixels.get(4*i).toInt() and 255
+            motion.push(luma,timestamp)
+        } catch(e:RuntimeException) {
+            tracking=false
+            motion.reset()
+            warn("EIS unavailable • recording continues")
+        } finally {
+            glUniform1i(probeLocation,0)
+            glViewport(0,0,spec.width,spec.height)
+        }
+    }
+
     fun close() {
         if(closed) return
         closed=true

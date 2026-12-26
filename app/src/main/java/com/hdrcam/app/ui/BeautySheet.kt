@@ -24,15 +24,15 @@ fun BeautySheet(settings: CameraSettings, edit: ((CameraSettings) -> CameraSetti
 
 @Composable
 fun BeautyControls(s: CameraSettings, edit: ((CameraSettings) -> CameraSettings) -> Unit) {
-    Toggle("Beauty", s.beautyOn) { on -> edit { it.copy(beautyOn = on) } }
+    Toggle("Beauty", s.beautyOn) { on -> edit { it.setRetouch(on) } }
     Choice("Preset", BeautyPreset.entries, BeautyPreset.entries.firstOrNull { it.values == s.beauty }, { it!!.label }) { p ->
-        edit { it.copy(beauty = p!!.values, beautyOn = p != BeautyPreset.OFF) }
+        edit { if(p==BeautyPreset.OFF) it.setRetouch(false) else it.setRetouch(true).copy(beauty=p!!.values) }
     }
     SettingSlider("Density %", s.density.toFloat(), 0f..100f) { v -> edit { it.copy(density = v.roundToInt()) } }
 
     @Composable
     fun item(title: String, value: Int, set: BeautyValues.(Int) -> BeautyValues) =
-        SettingSlider(title, value.toFloat(), 0f..100f) { v -> edit { it.copy(beauty = it.beauty.set(v.roundToInt())) } }
+        SettingSlider(title, value.toFloat(), 0f..100f) { v -> edit { it.setRetouch(true).copy(beauty=it.beauty.set(v.roundToInt())) } }
 
     val b = s.beauty
     item("Skin Smooth", b.smooth) { copy(smooth = it) }
@@ -43,6 +43,8 @@ fun BeautyControls(s: CameraSettings, edit: ((CameraSettings) -> CameraSettings)
     item("Face Lighting", b.relight) { copy(relight = it) }
     item("Eye Brighten & Sharpen", b.eyes) { copy(eyes = it) }
     item("Lip Tint", b.lips) { copy(lips = it) }
+    item("Under-eye light",b.underEye) { copy(underEye=it) }
+    item("Jawline",b.jaw) { copy(jaw=it) }
     item("Cheeks",b.cheeks) { copy(cheeks=it) }
     item("Eye size",b.eyeSize) { copy(eyeSize=it) }
     item("Nose",b.nose) { copy(nose=it) }

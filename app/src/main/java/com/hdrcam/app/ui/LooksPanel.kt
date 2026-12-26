@@ -36,6 +36,8 @@ private enum class Retouch(val title:String,val get:(BeautyValues)->Int,val upda
     RELIGHT("Lighting",{it.relight},{copy(relight=it)}),
     BRIGHT("Bright eyes",{it.eyes},{copy(eyes=it)}),
     LIP("Lip tint",{it.lips},{copy(lips=it)}),
+    JAW("Jawline",{it.jaw},{copy(jaw=it)}),
+    UNDEREYE("Under eye",{it.underEye},{copy(underEye=it)}),
     DETAIL("Detail",{it.detail},{copy(detail=it)})
 }
 
@@ -50,14 +52,14 @@ fun LooksPanel(vm:CameraViewModel,s:CameraSettings,panel:String,sample:Bitmap?,
     val previews=listOf(Icons.Default.Face,Icons.Default.Texture,Icons.Default.BrightnessLow,Icons.Default.Mood,Icons.Default.Visibility,
         Icons.Default.ChangeHistory,Icons.Default.KeyboardArrowDown,Icons.Default.Person,
         Icons.Default.AutoFixHigh,Icons.Default.Tonality,Icons.Default.WbSunny,Icons.Default.LightMode,
-        Icons.Default.RemoveRedEye,Icons.Default.Palette,Icons.Default.Details)
+        Icons.Default.RemoveRedEye,Icons.Default.Palette,Icons.Default.Face,Icons.Default.Visibility,Icons.Default.Details)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=24.dp,topEnd=24.dp))
         .background(Color(0xF514171A)).padding(horizontal=16.dp,vertical=5.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text(panel,fontWeight=FontWeight.SemiBold,fontSize=17.sp)
             if(!filters) {
                 Spacer(Modifier.width(8.dp))
-                Switch(s.beautyOn,{on->vm.edit { it.copy(beautyOn=on) }})
+                Switch(s.beautyOn,{on->vm.edit { it.setRetouch(on) }})
             }
             Spacer(Modifier.weight(1f))
             Icon(Icons.Default.Compare,"Hold for original",Modifier.size(38.dp)
@@ -72,6 +74,9 @@ fun LooksPanel(vm:CameraViewModel,s:CameraSettings,panel:String,sample:Bitmap?,
         if (!filters) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(s.beautyOn && BeautyPreset.entries.none { it.values==s.beauty }) {
+                    Text("Custom",Modifier.align(Alignment.CenterVertically),color=Accent,fontSize=13.sp)
+                }
                 for (preset in BeautyPreset.entries) {
                     val active=if(s.beautyOn) preset.values==s.beauty else preset==BeautyPreset.OFF
                     FilterChip(active, {
@@ -94,7 +99,7 @@ fun LooksPanel(vm:CameraViewModel,s:CameraSettings,panel:String,sample:Bitmap?,
                 vm.adjust { cfg ->
                     if(video) cfg.copy(videoAmount=amount)
                     else if(filters) cfg.copy(filterAmount=amount)
-                    else cfg.copy(beautyOn=true,beauty=tool.update(cfg.beauty,amount))
+                    else cfg.copy(beautyOn=true,density=cfg.density.takeIf { it>0 } ?: 80,beauty=tool.update(cfg.beauty,amount))
                 }
             },Modifier.weight(1f),enabled=!filters || currentLook!=Look.ORIGINAL,
                 valueRange=0f..100f,onValueChangeFinished={ sliding=false; vm.commit() })
@@ -125,7 +130,7 @@ fun LooksPanel(vm:CameraViewModel,s:CameraSettings,panel:String,sample:Bitmap?,
                     Column(Modifier.width(68.dp).clickable { selected=tool },horizontalAlignment=Alignment.CenterHorizontally) {
                         Box(Modifier.size(45.dp).clip(CircleShape).background(if(active) Accent else Color.White.copy(.11f)),
                             contentAlignment=Alignment.Center) {
-                            Icon(previews[tool.ordinal],tool.title,tint=if(active) Color.Black else Color.White)
+                            Icon(previews.getOrElse(tool.ordinal) { Icons.Default.Tune },tool.title,tint=if(active) Color.Black else Color.White)
                         }
                         Text(tool.title,fontSize=11.sp,color=if(active) Accent else Color.White,maxLines=1)
                     }

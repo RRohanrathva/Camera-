@@ -1,12 +1,14 @@
-# HdrCam 3.4.1
+# Camera
 
-Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
+Android 12+ · arm64-v8a · Camera2 · Kotlin · Jetpack Compose · 3.5.0
 
-## કૅમેરા ચાલુ કરવાની સમસ્યા
+## નવા controls
 
-3.4.1માં permission આપ્યા પછી MediaPipe શરૂ થતી વખતે આવતી ભૂલ માટે Release buildની ગોઠવણી સુધારી છે. Face detection શરૂ ન થઈ શકે તો પણ preview અને સામાન્ય autofocus ચાલુ રહેશે.
-
-3.4ની GitHub Release ઇન્સ્ટોલ કરેલી હોય તો પહેલાં જરૂરી ડેટા સાચવી લેજો. નવી signing keyને લીધે જૂની 3.4 એપ અનઇન્સ્ટોલ કરીને 3.4.1 ઇન્સ્ટોલ કરવી પડશે. અનઇન્સ્ટોલ કરવાથી ઍપનાં settings અને ખાનગી ડેટા કાઢી નાખવામાં આવે છે. જૂની GitHub debug એપ અલગ છે.
+- **Settings → Mirror selfie** ચાલુ કરવાથી આગળના કૅમેરાનો તૈયાર ફોટો previewની જેમ સેવ થશે. મૂળ JPEG અને RAWને બદલવામાં આવતા નથી. પાછળના કૅમેરા અને વિડિયો પર આ સેટિંગ લાગતું નથી.
+- **Settings → Composition**માં 3×3, 4×4, Golden અને Diagonal grid મળે છે. **Anti-banding**માં પસંદ કરેલા લેન્સના supported modes દેખાય છે. Auto exposure વખતે જ આ નિયંત્રણ વપરાય છે.
+- **Portrait**માં 1×, 2× અથવા pinch zoom પછી થોડું સ્થિર રાખો. વાળ અને કપડાં સહિત subject અલગ કરવા માટે નવા modelનો ઉપયોગ થાય છે. સંગત depth કે mask ન મળે તો ખોટો blur ટાળવા માટે મૂળ background રાખવામાં આવે છે.
+- **Beauty → Soft**થી શરૂ કરો. **Settings → Beauty**માં Density, Jawline, Under-eye light અને Clean low-light captures છે. AI lighting બંધ હોય ત્યારે પણ Beautyમાં noise ઘટાડવા માટે Multi-frame denoise અને Shadow and colour noise reduction ચાલુ રાખો. Night modeની processing અલગ છે.
+- **Video → Stabilization**માં Normal, High અને Extreme માટે અનુક્રમે 1.08×, 1.16× અને 1.27× crop છે. OIS supported હોય તો ચાલુ રહે છે. અલગ ultra-wide લેન્સ હોય ત્યારે recording પહેલાં પસંદ કરો. ફોન camera appને જે lens ઉપલબ્ધ કરાવે છે તે જ દેખાય છે.
 
 ## ફોટાનું રિઝોલ્યુશન
 
@@ -34,8 +36,7 @@ Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
 
 - રોજિંદા ફોટા માટે HDR → Auto અને Style → Natural પસંદ કરો. એપ પહેલા લીધેલા ફોટામાં પ્રકાશ અને પડછાયા માપીને Off, Normal, High અથવા Extreme પસંદ કરે છે. તમે જાતે પણ ત્રણમાંથી કોઈ એક સ્તર પસંદ કરી શકો છો.
 - કાળા કપડાં, વાળ કે દીવાલમાં દાણાદાર noise દેખાય તો AI → Balanced અજમાવો. અંધારામાં વ્યક્તિ સ્થિર હોય તો પાંચ ફ્રેમ સુધી લઈ શકે છે. હલનચલન હોય ત્યારે ઓછી ફ્રેમ લે છે.
-- Beautyમાં Natural, Light અને Studio પ્રીસેટ છે. Texture વધારવાથી સ્કિનની ઝીણી વિગતો વધુ જળવાય છે. De-shine ચહેરા પરની ચમક ઘટાડે છે. ચહેરાના આકારના ફેરફારો માટે અલગ સ્લાઇડર છે.
-- [GitHub Releases](https://github.com/RRohanrathva/Camera-/releases/tag/v3.4.1) ખોલીને Assetsમાંથી **HdrCam-3.4.1.apk** પસંદ કરો. આ APK Android 12 કે તેથી નવા arm64 ફોન માટે છે. જૂનું GitHub debug વર્ઝન સાથે રાખી શકાય છે. Signing key બદલાય તો સીધું update થઈ શકશે નહીં.
+- Beautyમાં Natural, Fresh, Soft અને Studio પ્રીસેટ છે. Texture વધારવાથી સ્કિનની ઝીણી વિગતો વધુ જળવાય છે. De-shine ચહેરા પરની ચમક ઘટાડે છે. ચહેરાના આકારના ફેરફારો માટે અલગ સ્લાઇડર છે.
 
 ## બારી સામે ફોટો
 
@@ -45,7 +46,7 @@ Camera2 · Kotlin · Jetpack Compose · Android 12 and later · arm64-v8a
 
 ## ફોન પર શરૂઆત
 
-HdrCam 3.4.1 ખોલીને Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
+Camera ખોલીને Camera permission આપો. Video પસંદ કરો ત્યારે microphoneની પરવાનગી આપો.
 
 - બારી પાસે વ્યક્તિના ફોટા માટે **HDR → Extreme → Natural** અજમાવો. Settingsમાં Subject Lock અને Protect foreground with depth ચાલુ રાખો. ચહેરો અને કપડાં મૂળ ફોટાની સૌથી નજીક રાખવા AI અને Beauty બંધ રાખો અને Filtersમાં Original પસંદ કરો.
 - ઓરડામાં noise માટે **AI → Balanced** અજમાવો. સ્થિર દૃશ્ય માટે Ultra વધુ ફ્રેમ લઈ શકે છે. AI અને HDR સ્વતંત્ર છે. AI, Beauty અને Filters ચાલુ કરશો તો તેમની અસર subject પર પણ થઈ શકે છે.
@@ -66,14 +67,14 @@ chmod +x gradlew
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. Release builds are unsigned until the signing step. A push to main with a commit message starting with `[release v3.4.1] ` builds, signs, verifies and publishes the APK and checksum for this version. Other pushes only build the debug artifact. Keep the signing key out of Git. To reuse a PKCS12 key with matching key and store passwords, configure the Actions secrets `HDRCAM_KEYSTORE_BASE64`, `HDRCAM_KEYSTORE_PASSWORD` and `HDRCAM_KEY_ALIAS`. Without them the 3.4.1 workflow uses a temporary key discarded after signing. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
+On Windows use `gradlew.bat testDebugUnitTest assembleDebug`. Output is in `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions passes `-PciCamera=true` for `com.hdrcam.app.ci`. The default local debug package is `com.hdrcam.app.v3`. Release retains the original project identifier `com.hdrcam.app`. Release builds are unsigned until the signing step. A push to main with a commit message starting with `[release v3.5.0] ` builds, signs, verifies and publishes the APK and checksum for this version. Other pushes only build the debug artifact. Keep the signing key out of Git. To reuse a PKCS12 key with matching key and store passwords, configure the Actions secrets `HDRCAM_KEYSTORE_BASE64`, `HDRCAM_KEYSTORE_PASSWORD` and `HDRCAM_KEY_ALIAS`. Without them the 3.5.0 workflow uses a temporary key discarded after signing. A locally rebuilt APK needs the same key as an installed copy for an in-place update.
 
 ## Capture and delivery
 
 - An independent normal JPEG is written to private storage, flushed, copied to MediaStore, sample-decoded and published before the optional burst. A zero-row update is an error. The app retries unpublished, complete 3.x originals at next launch. If the camera never delivers a JPEG or storage is full, a save may be impossible.
 - Additional requests arrive in groups of up to three. Equal exposures are grouped. The worker ranks the first three downscaled samples, aligns to the sharpest, then accumulates compatible pixels using local movement and colour checks. It processes photos sequentially through WorkManager. Android battery limits and thermal throttling can delay completion.
 - A processed image uses a separate MediaStore item. Only after it passes verification can the unchanged safety item be removed. A concurrent edit, unknown generation or Keep original setting preserves it. Processing errors leave the original. An interrupted capture before queue submission can leave only the safety photo.
-- Normal, High and Extreme target up to 3, 5 and 9 total frames with AI off. Bright areas determine the shorter exposure. Manual underexposure, including −4 EV, is constrained by the lens and sensor. Normal can skip a burst when there is no clipping. Extreme with automatic underexposure probes at −4 EV. Where the frame budget allows, it also requests −2 EV and a deeper sample. If the first short JPEG still clips, the next deep request can reach −6 or −7 EV. If most of the sample is black, it can use −3 EV instead. Motion reduces this set. Hardware can clamp the requested exposure. Manual settings take precedence. Camera2 compensation-only lenses get a preview settling window. The merger blends usable samples according to signal level and ignores nearly identical, clipped or black samples. High and Extreme handle near-white windows below a peak of 250. The area message counts pixels receiving a highlight contribution before crop and further effects. It does not measure recovered detail. Smart permits an extra shadow exposure inside the budget. Flash, Night and manual Pro have separate capture paths.
+- Normal, High and Extreme target up to 3, 5 and 9 total frames with AI and Beauty off. Bright areas determine the shorter exposure. Manual underexposure, including −4 EV, is constrained by the lens and sensor. Normal can skip a burst when there is no clipping. Extreme with automatic underexposure probes at −4 EV. Where the frame budget allows, it also requests −2 EV and a deeper sample. If the first short JPEG still clips, the next deep request can reach −6 or −7 EV. If most of the sample is black, it can use −3 EV instead. Motion reduces this set. Hardware can clamp the requested exposure. Manual settings take precedence. Camera2 compensation-only lenses get a preview settling window. The merger blends usable samples according to signal level and ignores nearly identical, clipped or black samples. High and Extreme handle near-white windows below a peak of 250. The area message counts pixels receiving a highlight contribution before crop and further effects. It does not measure recovered detail. Smart permits an extra shadow exposure inside the budget. Flash, Night and manual Pro have separate capture paths.
 - The first still provides the reference shutter time and ISO. Per-frame metadata is paired to JPEG timestamps. Changes in shutter time, ISO and reported post-RAW boost determine effective EV estimates, grouped to the closest quarter stop. Images with unchanged or reversed exposure are excluded from the short group. If metadata is missing, the app uses the requested manual value or the device-limited compensation. The measured EV message refers to the darkest saved short sample, which can still be rejected by alignment. When the first short frame still contains a blown area, automatic High and Extreme can direct exposure metering at that area on compensation-only lenses with AE regions. The display curve is fitted to the short-frame histogram over bright, unprotected background. No processing can recover detail missing from all frames.
 - Natural uses a narrow highlight gate. Subject Lock combines foreground confidence with optional relative depth. Uncertain masks can suppress recovery. People, movement, green coverage, bright sky, backlighting, ISO and shadow area guide the burst length or exposure. Pets and other objects use general foreground segmentation, depth and motion cues. There is no dedicated animal species or animal eye classifier.
 - AI profiles use up to 3, 5 or 8 equal-exposure frames in Photo and Portrait. Motion or faces can shorten the burst. Combined AI and HDR are capped at 12 frames. Tone, luma and chroma cleanup, dehaze, local detail and colour have separate controls. Eye AF uses human face landmarks and available focus regions. Detection and the ability to physically refocus vary by lens.
@@ -88,7 +89,19 @@ The portrait renderer derives its focal plane from a robust percentile of subjec
 
 Night reserves an independent safety JPEG. When supported, subsequent nominally equal exposures trade integration time against ISO according to the profile, motion and people in the scene. Captures are checked against sensor results. Short exposures for lamps are merged separately. Temporal alignment and motion rejection precede a single denoising pass and edge-aware shadow lift. Night controls remain separate from the saved Photo HDR choice. Flash, low storage, movement, unsupported requests and alignment failure can reduce the usable count. All processing runs on-device.
 
+## Stabilization and portrait implementation
+
+The app requests optical stabilization on supported cameras. The GL encoder uses a 160 × 90 luminance probe with exposure-independent block matching, a consensus check, time-based motion smoothing and bounded horizontal and vertical correction. The finder shows the crop margin. The correction itself runs on recorded frames. It cannot repair motion blur, roll or rolling shutter. If GL is unavailable, a direct recorder may use standard Camera2 EIS up to 1080p30 when optical stabilization is inactive. See [Camera2 video stabilization](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_VIDEO_STABILIZATION_MODE) and [zoom ratio](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_ZOOM_RATIO).
+
+The saved image uses a six-class MediaPipe model for foreground, hair and facial skin in addition to the existing models. Facial hair protection uses local contrast and landmarks. The app processes photos on the device, including a fallback if model inference fails. No feature requires uploading a photo. When light is low and the subject stays still, Beauty can request 4–8 aligned exposures even with AI lighting off. Motion, flash, available storage, camera controls and alignment can limit the actual stack.
+
 ## Verification on a phone
+
+- Compare saved selfies with readable text in both mirror settings. Switch to the rear camera during processing and check that the queued selfie keeps its original setting.
+- Check grids at every ratio. Verify that the selected anti-banding option is supported after a lens change.
+- Use the same subject at 1×, 1.5×, 2× and a higher supported zoom. Compare capture and preview with Beauty on and off.
+- Record a walking clip at 1080p30 using Off, Normal, High and Extreme. Try both main and exposed ultra-wide cameras. Check field of view, borders, AV sync and dropped frames. Repeat at other supported rates.
+
 
 1. With Original and Keep unedited original enabled, shoot a backlit subject and a bright window. Check both items in Gallery after processing. Compare hair, clothing, shadows and the window. Repeat with a moving subject.
 2. With HDR off compare AI off, Balanced and Ultra on a textured, dark room. Check moving fingers and edges for ghosting. Test a few consecutive shots and switch apps after the queue starts.
@@ -103,3 +116,7 @@ Night reserves an independent safety JPEG. When supported, subsequent nominally 
 9. If offered, try a maximum-resolution capture and a slow JPEG burst. Check the full JPEG dimensions, the processed copy and RAW status. If the session is rejected, check the Auto fallback and the message.
 
 Local tests exercise exact size selection, crop estimates, settings, exposure planning, filters, failure paths and storage decisions. See verification/PipelineCheck.java and verification/ModeCheck.java for synthetic desktop OpenCV checks. These cannot prove device-specific Camera2, MediaStore, GPU or thermal behaviour.
+
+## Reproducing the offline checks
+
+After Gradle generates the debug classes, run the Java fixtures in `verification` with JDK 17. The classpath needs the debug classes, Kotlin stdlib 2.0.21, OpenPnP OpenCV 4.9.0-0, org.json 20240303 and SDK 35 android.jar in that order. Use a separate output folder for javac. Run ModeCheck, PipelineCheck, UpdateCheck and VideoMotionCheck. The fixtures use synthetic images and motion. VideoShaderCheck.py checks the two encoder shaders on a desktop with EGL and GLES. These tests do not measure dropped frames, actual camera access, image quality or OIS on a physical device.

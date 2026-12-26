@@ -36,10 +36,16 @@ object ShotPlan {
         val people=type==Scene.PORTRAIT || type==Scene.GROUP
         val motion=moving || type==Scene.MOVEMENT
         val darkScene=shadows>.23f || iso>=400 || type==Scene.LOW_LIGHT
-        if (s.ai && s.stack && s.aiStrength>0) {
+        if (s.stack && (s.ai && s.aiStrength>0 || s.cleanBeauty && darkScene)) {
             val limit=s.aiProfile.maxFrames
             val n=when {
-                motion && s.motionGuard -> 1
+                motion && (s.motionGuard || s.cleanBeauty) -> 1
+                darkScene && s.cleanBeauty -> when {
+                    s.quality==Quality.BALANCED -> 4
+                    s.quality==Quality.HIGH -> 5
+                    iso>=1250 || shadows>.55f -> 8
+                    else -> 6
+                }
                 people && darkScene -> minOf(5,limit)
                 people -> minOf(3,limit)
                 darkScene -> limit

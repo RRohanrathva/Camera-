@@ -1,4 +1,4 @@
-name: Build HdrCam 3.4.1
+name: Build Camera 3.5.0
 on:
   push:
     branches: [main]
@@ -25,7 +25,7 @@ jobs:
       - id: variant
         name: Select release only on an explicit version commit
         env:
-          PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release v3.4.1] ') }}
+          PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release v3.5.0] ') }}
         run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - name: Test and build
         env:
@@ -38,7 +38,7 @@ jobs:
           ./gradlew -PciCamera=true "${tasks[@]}" --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: HdrCam-3.4.1-debug
+          name: Camera-3.5.0-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -70,14 +70,14 @@ jobs:
             SIGNING_ALIAS=hdrcam
             keytool -genkeypair -storetype PKCS12 -keystore "$store/private.p12" \
               -storepass:env SIGNING_PASSWORD -alias "$SIGNING_ALIAS" -keyalg RSA \
-              -keysize 3072 -validity 10000 -dname 'CN=HdrCam 3.4.1'
+              -keysize 3072 -validity 10000 -dname 'CN=Camera 3.5.0'
             note="This standalone APK uses a one-time signing key. A future build with another key will require a fresh install. Back up your settings before uninstalling."
           fi
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           mkdir -p dist
           "$bt/apksigner" sign --ks "$store/private.p12" --ks-key-alias "$SIGNING_ALIAS" \
             --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --v4-signing-enabled false \
-            --out dist/HdrCam-3.4.1.apk app/build/outputs/apk/release/app-release-unsigned.apk
+            --out dist/Camera-3.5.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
           printf '%s\n' "$note" > dist/signing.txt
       - name: Verify signature, build identity and models
         if: steps.variant.outputs.publish == 'true'
@@ -85,21 +85,22 @@ jobs:
           set -euo pipefail
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           cd dist
-          apk=HdrCam-3.4.1.apk
+          apk=Camera-3.5.0.apk
           "$bt/apksigner" verify --verbose --print-certs "$apk"
           "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
-          grep "^package: name='com.hdrcam.app' versionCode='8' versionName='3.4.1'" "$RUNNER_TEMP/badging"
+          grep "^package: name='com.hdrcam.app' versionCode='9' versionName='3.5.0'" "$RUNNER_TEMP/badging"
+          grep -F "application-label:'Camera'" "$RUNNER_TEMP/badging"
           grep "^sdkVersion:'31'" "$RUNNER_TEMP/badging"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
           unzip -tq "$apk"
-          for model in depth.tflite selfie.tflite face_landmarker.task; do
+          for model in depth.tflite selfie.tflite face_landmarker.task portrait.tflite; do
             unzip -p "$apk" "assets/$model" | cmp - "../app/src/main/assets/$model"
           done
           sha256sum "$apk" | tee "$apk.sha256"
       - uses: actions/upload-artifact@v4
         if: steps.variant.outputs.publish == 'true'
         with:
-          name: HdrCam-3.4.1-release
+          name: Camera-3.5.0-release
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -119,12 +120,12 @@ jobs:
           java-version: '17'
       - uses: actions/download-artifact@v4
         with:
-          name: HdrCam-3.4.1-release
+          name: Camera-3.5.0-release
           path: dist
       - name: Test the signed APK on Android 15 with an emulated camera
         run: |
-          (cd dist && sha256sum -c HdrCam-3.4.1.apk.sha256)
-          bash verification/emulator-startup.sh dist/HdrCam-3.4.1.apk com.hdrcam.app
+          (cd dist && sha256sum -c Camera-3.5.0.apk.sha256)
+          bash verification/emulator-startup.sh dist/Camera-3.5.0.apk com.hdrcam.app
   publish:
     needs: [build, startup]
     if: needs.build.outputs.publish == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -135,28 +136,25 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: HdrCam-3.4.1-release
+          name: Camera-3.5.0-release
       - name: Publish verified APK and checksum
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha256sum -c HdrCam-3.4.1.apk.sha256
+          sha256sum -c Camera-3.5.0.apk.sha256
           cat > notes.md <<'NOTES'
-          Download **HdrCam-3.4.1.apk** below for Android 12 or later on arm64 devices.
+          Download **Camera-3.5.0.apk** below for Android 12 or later on arm64 devices.
 
-          **Startup fix** — the optimized app preserves MediaPipe's logger initialization after camera permission is granted. If the face model is unavailable, Camera2 autofocus and the viewfinder stay active.
-
-          **Installing over 3.4** — this release has a new signing certificate. Save anything important from the old app first, then uninstall the 3.4 release before installing 3.4.1. Uninstalling resets private app data and settings.
-
-          - Choose the photo resolution from the MP control next to HDR. Options depend on the selected camera.
-          - Portrait offers Natural, Cat Eye and Hexagon bokeh with adjustable blur.
-          - Night includes Auto, Handheld and Tripod modes with highlight protection.
+          - Camera settings now include Mirror selfie, grid lines and lens-specific anti-banding.
+          - Portrait includes tight-framing and depth fallbacks. Beauty includes multi-frame cleanup, local skin controls and hair protection.
+          - Video offers Normal, High and Extreme motion correction. A stronger correction crops more. Optical stabilization and ultra-wide access depend on the lens.
+          - Back up important app data and settings before uninstalling any previous version. Different signing certificates prevent in-place updates.
 
           The release package is `com.hdrcam.app`. The earlier GitHub debug package `com.hdrcam.app.ci` can remain installed.
 
           NOTES
           cat signing.txt >> notes.md
-          gh release create v3.4.1 HdrCam-3.4.1.apk HdrCam-3.4.1.apk.sha256 --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title 'HdrCam 3.4.1' --notes-file notes.md
-          gh release view v3.4.1 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft
+          gh release create v3.5.0 Camera-3.5.0.apk Camera-3.5.0.apk.sha256 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'Camera 3.5.0' --notes-file notes.md
+          gh release view v3.5.0 --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft

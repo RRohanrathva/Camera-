@@ -51,6 +51,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var restartJob:Job?=null
     private var tapJob:Job?=null
     private var zoomJob:Job?=null
+    private var zoomTarget=1f
     private var paused=false
     private var timerJob:Job?=null
     private var lastAf=0L
@@ -120,7 +121,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         adjust(transform)
         val value=settings.value
         commit()
-        if(value.oisPriority!=old.oisPriority) controller.update(newOis=value.oisPriority)
+        if(value.antiBanding!=old.antiBanding && ready) controller.setBanding(value.antiBanding)
+        if(mode==CaptureMode.VIDEO && !recording && !busy &&
+            (value.steady!=old.steady || value.oisPriority!=old.oisPriority)) restart()
+        else if(value.oisPriority!=old.oisPriority && ready) controller.update(newOis=value.oisPriority)
         if((value.raw!=old.raw || value.rawHdr!=old.rawHdr) && !busy && mode!=CaptureMode.VIDEO) restart()
         if(value.faceAf!=old.faceAf || value.tracking!=old.tracking || value.eyeAf!=old.eyeAf) resetFocus()
     }
@@ -171,11 +175,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val raw=pref.raw || pref.rawHdr
         suspend fun open(sizes:Map<String,String>) {
             try {
-                controller.open(surface,front,zoom,false,raw,preferredPhotos=sizes)
+                controller.open(surface,front,zoom,false,raw,preferredPhotos=sizes,prefs=pref)
             } catch(cancel:CancellationException) { throw cancel }
               catch(error:Exception) {
                 if(!raw || !controller.info.rawActive) throw error
-                controller.open(surface,front,zoom,false,false,preferredPhotos=sizes)
+                controller.open(surface,front,zoom,false,false,preferredPhotos=sizes,prefs=pref)
             }
         }
 
@@ -209,13 +213,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     val video=mode==CaptureMode.VIDEO
                     val wanted=VideoSpec(pref.videoHeight,pref.videoFps)
                     if(!video) openPhoto(s,pref)
-                    else try { controller.open(s,front,zoom,true,false,wanted) }
+                    else try { controller.open(s,front,zoom,true,false,wanted,prefs=pref) }
                     catch (cancel:CancellationException) { throw cancel }
                     catch (err:Exception) {
-                        try { controller.open(s,front,zoom,true,false,wanted,false) }
+                        try { controller.open(s,front,zoom,true,false,wanted,false,prefs=pref) }
                         catch(cancel:CancellationException) { throw cancel }
-                        catch(e:Exception) { controller.open(s,front,zoom,true,false,VideoSpec(),false) }
-                        message="This video mode supports Original only"
+                        catch(e:Exception) { controller.open(s,front,zoom,true,false,VideoSpec(),false,prefs=pref) }
+                        message=when {
+                            controller.info.hardwareSteady -> "Standard camera EIS • no filters"
+                            pref.steady!=Steady.OFF -> "EIS and filters unavailable on this profile"
+                            else -> "Original video only"
+                        }
                     }
                     torch=video && torch && controller.info.torchAvailable
                     if(video) {
@@ -227,14 +235,19 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     focused=false
                     resetFocus()
                     info = controller.info
-                    zoom=zoom.coerceIn(info.zoomMin,info.zoomMax)
+                    zoom=zoom.coerceIn(info.zoomMin,if(info.wideActive) info.wideMax else info.zoomMax)
                     ev = 0
                     controller.update(newZoom=zoom,newEv = 0, newOis = settings.value.oisPriority,
                         newPro = pro.takeIf { mode == CaptureMode.PRO })
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    message = e.message ?: "Camera could not open"
+                    if(zoom<1f && !front) {
+                        zoomJob?.cancel()
+                        zoom=1f
+                        message="Wide lens unavailable • returning to 1×"
+                        viewModelScope.launch { yield(); restart() }
+                    } else message = e.message ?: "Camera could not open"
                 }
             }
         }
@@ -253,6 +266,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         zoomJob?.cancel()
         val from=zoom
         val end=z.coerceIn(info.zoomMin,info.zoomMax)
+        zoomTarget=end
         zoomJob=viewModelScope.launch {
             for (n in 1..14) {
                 val t=1f-(1f-n/14f).pow(3)
@@ -265,9 +279,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun dragZoom(value:Float) { zoomJob?.cancel(); zoomTo(value) }
     private fun zoomTo(value:Float) {
         if (busy) return
-        val z=value.coerceIn(if(recording && info.separateWide) 1f else info.zoomMin, info.zoomMax)
+        val fixed=recording && info.separateWide
+        val z=value.coerceIn(if(fixed && !info.wideActive) 1f else info.zoomMin,
+            if(fixed && info.wideActive) info.wideMax else info.zoomMax)
         val swap=info.separateWide && (z<1f)!=(zoom<1f)
         if(swap && recording) return
+        if(mode==CaptureMode.PORTRAIT && abs(z-zoom)>.005f) {
+            portraitReady=false
+            if(!locked && (selection!=null || tapped!=null)) resetFocus()
+        }
         zoom=z
         if (swap) restart() else if(ready) controller.update(newZoom=z)
     }
@@ -326,6 +346,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun flip() {
         if (recording || busy) return
         torch=false
+        zoomJob?.cancel()
         front = !front
         zoom = 1f
         restart()
@@ -333,12 +354,19 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun shutter() {
         if(busy) return
-        if (!ready) { restart(); return }
+        if (!ready) { if(restartJob?.isActive!=true) restart(); return }
         if (mode == CaptureMode.VIDEO) {
             if (recording) stopVideo(reopen = true)
             else runCatching { lastWork=null; controller.startRecording(); recording = true }
                 .onFailure { message = "Recording failed: ${it.message}"; restart() }
             return
+        }
+        if(zoomJob?.isActive==true) {
+            zoomJob?.cancel()
+            // A fast shutter tap after selecting 2× should capture the chosen
+            // ratio instead of freezing the animation at an intermediate step.
+            zoomTo(zoomTarget)
+            if(!ready) return
         }
         busy = true
         timerJob=viewModelScope.launch {

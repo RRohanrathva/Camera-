@@ -113,7 +113,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         // Lamp recovery has a separate setting and cannot mutate the saved Photo HDR state.
         val hdrSettings=if(night) s.copy(hdr=HdrMode.HIGH,style=HdrStyle.NATURAL,cutoff=242,
             recovery=82,subjectLock=true,useDepth=false,rawHdr=false) else s
-        val plain=mode==CaptureMode.PHOTO && !beauty && !s.ai &&
+        val plain=mode==CaptureMode.PHOTO && !beauty && !s.ai && !s.mirrorSelfie &&
             s.look==Look.ORIGINAL && s.ratio==FrameRatio.STANDARD && s.format==SaveFormat.JPEG &&
             inputData.getBoolean("sourceStandard",true)
         if(!hdr && s.hdr==HdrMode.EXTREME && (mode==CaptureMode.PHOTO || mode==CaptureMode.PORTRAIT))
@@ -122,13 +122,18 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
         var image=stack(groups.getValue(0f),s,if(night) "Night" else "Clean", night || !s.ai || s.motionGuard)
         var subject:Mat? = null
         var depth:Mat? = null
+        var parts:PortraitParts?=null
         try {
+            if(beauty || portrait) {
+                stage("Hair and skin")
+                parts=PortraitParts.detect(ctx,image)
+            }
             if (s.ai || portrait || hdr && hdrSettings.subjectLock) {
                 stage("Subject")
-                subject = SubjectMasker.mask(ctx,image,2+s.feather/6)
+                subject = SubjectMasker.mask(ctx,image,2+s.feather/6,parts.takeIf { portrait })
             }
             if ((hdr && hdrSettings.subjectLock && hdrSettings.useDepth) ||
-                (portrait && s.portraitDepth && subject!=null)) {
+                (portrait && s.portraitDepth)) {
                 stage("Depth")
                 depth=SceneModels.estimate(ctx,image,true)
             }
@@ -184,14 +189,26 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                 NightFinish.apply(image,subject,s)
                 status=if(nightMerged>1) "Night • $nightMerged aligned frames" else "Night • single frame"
                 if(recoveredHighlights) status+=" • lights protected"
-            } else if (s.ai) {
-                stage("AI light")
-                Finish.enhance(image,subject,s.aiStrength,s)
+            } else if ((s.ai && s.aiStrength>0) || s.cleanBeauty) {
+                val useAi=s.ai && s.aiStrength>0
+                val strength=if(useAi) s.aiStrength else 0
+                stage(if(useAi) "AI light" else "Noise reduction")
+                // Only denoise when Beauty is used by itself. Never enable AI tone changes.
+                Finish.enhance(image,subject,if(useAi) strength else 80,
+                    if(useAi) s else s.copy(smartLight=false,color=false,dehaze=false,texture=false))
             }
             if(portrait) {
                 stage("Portrait")
                 try {
-                    when(PortraitBokehEngine.apply(image,subject,depth.takeIf { s.portraitDepth },s.blurStyle,s.aperture)) {
+                    val z=depth.takeIf { s.portraitDepth }
+                    var effect=PortraitBokehEngine.apply(image,subject,z,s.blurStyle,s.aperture)
+                    if(effect==PortraitBokehEngine.Result.NO_SUBJECT && z!=null) {
+                        val alternate=PortraitMasks.depthSubject(z)
+                        if(alternate!=null) try {
+                            effect=PortraitBokehEngine.apply(image,alternate,z,s.blurStyle,s.aperture)
+                        } finally { alternate.release() }
+                    }
+                    when(effect) {
                         PortraitBokehEngine.Result.NO_SUBJECT -> warning="No clear subject • saved without blur"
                         PortraitBokehEngine.Result.MASK -> if(s.portraitDepth) status="Portrait • subject blur without depth"
                         else -> Unit
@@ -203,12 +220,17 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
             }
             if (beauty) {
                 stage("Beauty")
-                runCatching { BeautyEngine.apply(ctx,image,s.beauty,s.density) }
+                runCatching { BeautyEngine.apply(ctx,image,s.beauty,s.density,parts) }
+                    .onSuccess { count ->
+                        val note=if(count>0) "Beauty applied" else "Beauty • no face detected"
+                        status=listOf(status,note).filter { it.isNotBlank() }.joinToString(" • ")
+                    }
                     .onFailure { warning="Beauty skipped"; Log.w("HdrWorker",warning,it) }
             }
             val crop=Finish.crop(image,ratio)
             stage("Finishing")
             Finish.filter(crop,s.look,s.filterAmount)
+            if(s.mirrorSelfie) Core.flip(crop,crop,1)
             val bitmap=ImageOps.toBitmap(crop)
             crop.release()
             image.release()
@@ -223,7 +245,7 @@ class ImageProcessorWorker(context: Context, params: WorkerParameters) : Corouti
                     SaveFormat.JPEG
                 }
             } finally { bitmap.recycle() }
-        } finally { image.release(); subject?.release(); depth?.release() }
+        } finally { image.release(); subject?.release(); depth?.release(); parts?.close() }
     }
 
     private suspend fun stage(name:String) {

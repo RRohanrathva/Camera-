@@ -60,7 +60,9 @@ object SkinGuide {
                 val match=if(valid) ((1050-distance)/850f).coerceIn(0f,1f) else .52f
                 val darkness=if(valid) ((luma-mid*.26f)/(mid*.33f)).coerceIn(0f,1f) else 1f
                 val detail=abs(luma-(low[x].toInt() and 255))
-                val retain=1f-(textureKeep*.01f)*(detail/13f).coerceIn(0f,1f)
+                // Texture controls how much fine detail survives. A grainy patch must
+                // never cancel all other skin controls, including lighting.
+                val retain=1f-(textureKeep*.004f)*((detail-3)/20f).coerceIn(0f,1f)
                 m[x]=(255f*match*darkness*retain).roundToInt().coerceIn(0,255).toByte()
             }
             mask.put(y,0,m)
